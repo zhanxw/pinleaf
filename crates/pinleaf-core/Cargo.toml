@@ -1,8 +1,14 @@
 [package]
 name = "pinleaf-core"
+description = "Core coordinate transforms, multi-view freeze-and-branch trail graph, scroll portals, and ISO-32000 annotation models for Pinleaf."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 serde.workspace = true

@@ -11,11 +11,16 @@ members = [
 version = "0.2.4"
 edition = "2024"
 license = "MIT"
+repository = "https://github.com/zhanxw/pinleaf"
+homepage = "https://github.com/zhanxw/pinleaf"
+readme = "README.md"
+keywords = ["pdf", "reader", "gpui", "annotations", "synctex"]
+categories = ["gui", "command-line-utilities", "multimedia", "text-processing"]
 
 [workspace.dependencies]
-pinleaf-core = { path = "crates/pinleaf-core" }
-pinleaf-engine = { path = "crates/pinleaf-engine" }
-pinleaf-annot = { path = "crates/pinleaf-annot" }
+pinleaf-core = { version = "0.2.4", path = "crates/pinleaf-core" }
+pinleaf-engine = { version = "0.2.4", path = "crates/pinleaf-engine" }
+pinleaf-annot = { version = "0.2.4", path = "crates/pinleaf-annot" }
 
 hayro = "0.9"
 hayro-interpret = { version = "0.9", features = ["embed-fonts", "embed-cmaps"] }
