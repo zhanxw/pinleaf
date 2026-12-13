@@ -48,7 +48,7 @@ pub fn build_demo_pdf_bytes() -> Vec<u8> {
     // --- Page 1: 2-column paper + pre-existing Highlight annotation ---
     let mut p1_ops = Vec::new();
     push_text(&mut p1_ops, "F2", 18.0, 54.0, 735.0, "Freeze-and-Branch Multi-View Reading Systems");
-    push_text(&mut p1_ops, "F1", 10.5, 54.0, 714.0, "Pinleaf — Pure Rust PDF Engine & GPU Multi-View Reader");
+    push_text(&mut p1_ops, "F1", 10.5, 54.0, 714.0, "Pinleaf - Pure Rust PDF Engine & GPU Multi-View Reader");
     push_rule(&mut p1_ops, 54.0, 704.0, 558.0, 704.0);
     push_text(&mut p1_ops, "F2", 11.5, 54.0, 682.0, "Abstract - Deep Technical Reading");
     push_text(&mut p1_ops, "F1", 10.0, 54.0, 665.0, "Reading proofs and system diagrams often requires pinning earlier definitions");
@@ -70,7 +70,28 @@ pub fn build_demo_pdf_bytes() -> Vec<u8> {
     push_text(&mut p1_ops, "F1", 10.0, 320.0, 546.0, "Text selection remains active inside");
     push_text(&mut p1_ops, "F1", 10.0, 320.0, 531.0, "frozen panels so pinned quotes can");
     push_text(&mut p1_ops, "F1", 10.0, 320.0, 516.0, "still be highlighted and copied.");
-    push_text(&mut p1_ops, "F1", 9.5, 54.0, 48.0, "Page 1 of 5 - Try Cmd+D to Freeze & Split Right, or F to toggle Freeze");
+
+    // Full-width Section 3: Scroll Portals Hands-On Guide (y = 474 .. 184)
+    push_rule(&mut p1_ops, 54.0, 476.0, 558.0, 476.0);
+    push_text(&mut p1_ops, "F2", 11.5, 54.0, 456.0, "3. Scroll Portals - Hands-On Quick Guide");
+    push_box(&mut p1_ops, 54.0, 184.0, 504.0, 260.0, [0.96, 0.95, 1.0], [0.49, 0.13, 0.81]);
+    push_text(&mut p1_ops, "F2", 10.0, 68.0, 424.0, "Freeze vs. Portal:");
+    push_text(&mut p1_ops, "F1", 9.5, 68.0, 409.0, "- Freeze [F / Cmd+D] locks a pane to ONE fixed spot forever.");
+    push_text(&mut p1_ops, "F1", 9.5, 68.0, 395.0, "- Portal [P / Shift+P] makes a purple helper pane auto-switch targets as you scroll.");
+    push_text(&mut p1_ops, "F2", 10.0, 68.0, 371.0, "1) Fast 1-Step Link (from an Overview Card):");
+    push_text(&mut p1_ops, "F1", 9.5, 68.0, 356.0, "   Right-click (or Opt+Click) 'Figure 1' or '[1]' in Section 1 above to open its");
+    push_text(&mut p1_ops, "F1", 9.5, 68.0, 342.0, "   Overview card, then press P. Pinleaf links this spot and opens a Portal pane!");
+    push_text(&mut p1_ops, "F2", 10.0, 68.0, 318.0, "2) Manual 2-Step Link (any Source -> any Target):");
+    push_text(&mut p1_ops, "F1", 9.5, 68.0, 303.0, "   Press P once at a source paragraph to arm it, scroll to any target diagram,");
+    push_text(&mut p1_ops, "F1", 9.5, 68.0, 289.0, "   proof, or appendix (e.g. Page 3 or Page 5), and press P again to connect.");
+    push_text(&mut p1_ops, "F2", 10.0, 68.0, 265.0, "3) Follow & Manage Saved Portals (Shift+P, Notes Sidebar, Opt+P):");
+    push_text(&mut p1_ops, "F1", 9.5, 68.0, 250.0, "   - Click 'Portal' (or press Shift+P) to toggle the follower pane without adding");
+    push_text(&mut p1_ops, "F1", 9.5, 68.0, 236.0, "     new links. Purple bars in the left page margin mark every saved portal source.");
+    push_text(&mut p1_ops, "F1", 9.5, 68.0, 222.0, "   - Open 'Notes' (Shift+Cmd+A) in the top bar to view all portals in one list,");
+    push_text(&mut p1_ops, "F1", 9.5, 68.0, 208.0, "     jump to Source or Target, toggle Follower, or delete portals (Opt+P removes");
+    push_text(&mut p1_ops, "F1", 9.5, 68.0, 194.0, "     the nearest portal on the current page).");
+
+    push_text(&mut p1_ops, "F1", 9.5, 54.0, 48.0, "Page 1 of 5 - Try Cmd+D (Freeze & Split), Opt+Click -> P (Link Portal), or Shift+Cmd+A (Notes & Portals)");
 
     let p1_content = add_content_stream(&mut doc, p1_ops);
     let p1_annot = add_preexisting_highlight(
@@ -101,7 +122,13 @@ pub fn build_demo_pdf_bytes() -> Vec<u8> {
     push_text(&mut p2_ops, "F2", 10.5, 64.0, 589.0, "-> Jump to Proof of Theorem 1 (Page 4)");
     push_text(&mut p2_ops, "F1", 10.0, 54.0, 540.0, "Tip: Freeze this page with F, then click the blue link above!");
     push_text(&mut p2_ops, "F1", 10.0, 54.0, 524.0, "The frozen panel stays locked on Theorem 1 while a child pane jumps to Page 4.");
-    push_text(&mut p2_ops, "F1", 9.5, 54.0, 48.0, "Page 2 of 5");
+    push_box(&mut p2_ops, 54.0, 392.0, 504.0, 98.0, [0.96, 0.95, 1.0], [0.49, 0.13, 0.81]);
+    push_text(&mut p2_ops, "F2", 10.5, 68.0, 468.0, "Try Multi-Portal Auto-Switching on Page 2:");
+    push_text(&mut p2_ops, "F1", 9.5, 68.0, 450.0, "1. Press P here on Page 2 to arm a second portal source, click the blue link above");
+    push_text(&mut p2_ops, "F1", 9.5, 68.0, 436.0, "   to jump to Page 4, and press P again to link Page 2 -> Page 4.");
+    push_text(&mut p2_ops, "F1", 9.5, 68.0, 418.0, "2. Now scroll your main pane up and down between Page 1 and Page 2: watch the");
+    push_text(&mut p2_ops, "F1", 9.5, 68.0, 404.0, "   purple Portal pane switch automatically between Figure 1 (p.3) and Proof (p.4)!");
+    push_text(&mut p2_ops, "F1", 9.5, 54.0, 48.0, "Page 2 of 5 - Open Notes (Shift+Cmd+A) anytime to inspect or delete saved portals");
 
     let p2_content = add_content_stream(&mut doc, p2_ops);
     let p2_link = doc.add_object(dictionary! {
@@ -142,7 +169,9 @@ pub fn build_demo_pdf_bytes() -> Vec<u8> {
     push_rule(&mut p3_ops, 210.0, 570.0, 240.0, 570.0);
     push_rule(&mut p3_ops, 380.0, 570.0, 410.0, 570.0);
     push_text(&mut p3_ops, "F1", 10.0, 70.0, 495.0, "All viewports observe a single DocumentSession and AnnotationStore.");
-    push_text(&mut p3_ops, "F1", 9.5, 54.0, 48.0, "Page 3 of 5");
+    push_text(&mut p3_ops, "F1", 9.5, 70.0, 470.0, "Portal Tip: When Page 1 links to Figure 1 via P, any purple Portal follower pane");
+    push_text(&mut p3_ops, "F1", 9.5, 70.0, 456.0, "automatically displays this architecture diagram whenever you scroll back to Page 1.");
+    push_text(&mut p3_ops, "F1", 9.5, 54.0, 48.0, "Page 3 of 5 - Press A (or Opt+Drag) for Area Box mode, or Shift+P to toggle Portal follower");
 
     let p3_content = add_content_stream(&mut doc, p3_ops);
     doc.objects.insert(

@@ -171,6 +171,7 @@ mod tests {
         let titles: Vec<&str> = toc.iter().map(|e| e.title.as_str()).collect();
         assert!(titles.iter().any(|t| t.contains("Freeze-and-Branch")), "{titles:?}");
         assert!(titles.iter().any(|t| t.contains("1. Introduction")), "{titles:?}");
+        assert!(titles.iter().any(|t| t.contains("3. Scroll Portals")), "{titles:?}");
         assert!(titles.iter().any(|t| t.contains("Section 3")), "{titles:?}");
         assert!(titles.iter().any(|t| t.contains("Figure 1")), "{titles:?}");
         assert!(titles.iter().any(|t| t.contains("Proof of Theorem 1")), "{titles:?}");

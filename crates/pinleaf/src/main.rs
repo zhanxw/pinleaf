@@ -15,8 +15,7 @@ use std::sync::Arc;
 use std::task::Waker;
 
 use gpui::{
-    App, AppContext, BorrowAppContext, Bounds, PathPromptOptions, QuitMode, TitlebarOptions,
-    WindowBounds, WindowHandle, WindowOptions, px, size,
+    App, AppContext, BorrowAppContext, Bounds, PathPromptOptions, QuitMode, WindowHandle, px, size,
 };
 use parking_lot::Mutex;
 use pinleaf_core::{
@@ -34,7 +33,7 @@ use crate::ipc::{
 };
 use crate::session::{ColorMode, DocumentSession, apply_color_mode_bgra_with_rects};
 use crate::viewport::generate_hint_labels;
-use crate::workspace::WindowWorkspace;
+use crate::workspace::{WindowWorkspace, pinleaf_window_options};
 
 #[derive(Default)]
 struct UrlInboxState {
@@ -177,30 +176,22 @@ fn open_session_in_window(
 ) -> Option<WindowHandle<WindowWorkspace>> {
     cx.global::<AppRegistry>()
         .prepare_session_model(&mut session_model);
-    let title = format!("Pinleaf — {}", session_model.title);
+    let title = session_model.title.clone();
     let session = cx.new(|_| session_model);
     AppRegistry::register_and_start_session(&session, 0, cx);
 
     let bounds = Bounds::centered(None, size(px(1180.), px(860.)), cx);
-    cx.open_window(
-        WindowOptions::default()
-            .window_bounds(WindowBounds::Windowed(bounds))
-            .titlebar(Some(TitlebarOptions {
-                title: Some(title.into()),
-                ..Default::default()
-            })),
-        move |window, cx| {
-            cx.new(|cx| {
-                WindowWorkspace::new_with_anchor(
-                    session,
-                    None,
-                    ReadingAnchor::default(),
-                    window,
-                    cx,
-                )
-            })
-        },
-    )
+    cx.open_window(pinleaf_window_options(bounds, title), move |window, cx| {
+        cx.new(|cx| {
+            WindowWorkspace::new_with_anchor(
+                session,
+                None,
+                ReadingAnchor::default(),
+                window,
+                cx,
+            )
+        })
+    })
     .ok()
 }
 
@@ -217,12 +208,7 @@ pub(crate) fn open_welcome_window(cx: &mut App) -> Option<WindowHandle<WindowWor
 
     let bounds = Bounds::centered(None, size(px(1080.), px(760.)), cx);
     cx.open_window(
-        WindowOptions::default()
-            .window_bounds(WindowBounds::Windowed(bounds))
-            .titlebar(Some(TitlebarOptions {
-                title: Some("Pinleaf".into()),
-                ..Default::default()
-            })),
+        pinleaf_window_options(bounds, "Pinleaf"),
         move |window, cx| cx.new(|cx| WindowWorkspace::new_welcome(session, window, cx)),
     )
     .ok()

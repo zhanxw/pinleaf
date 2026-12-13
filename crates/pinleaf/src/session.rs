@@ -283,7 +283,7 @@ impl DocumentSession {
         let bytes = build_demo_pdf_bytes();
         Self::from_bytes(
             None,
-            "Pinleaf Demo — Freeze & Branch Reading.pdf".to_string(),
+            "Demo — Freeze & Branch Reading.pdf".to_string(),
             bytes,
         )
     }
@@ -718,11 +718,44 @@ impl DocumentSession {
         cx: &mut Context<Self>,
     ) -> Option<PortalLink> {
         let active_id = find_active_portal(&self.portals, page, focal_y)?.id;
-        let pos = self.portals.iter().position(|p| p.id == active_id)?;
+        self.delete_portal_by_id(active_id, cx)
+    }
+
+    pub fn delete_portal_by_id(
+        &mut self,
+        portal_id: u64,
+        cx: &mut Context<Self>,
+    ) -> Option<PortalLink> {
+        let pos = self.portals.iter().position(|p| p.id == portal_id)?;
         let removed = self.portals.remove(pos);
-        self.status_message = Some((format!("Removed Portal #{}", removed.id), false));
+        if self.portals.is_empty() {
+            self.next_portal_id = 1;
+        }
+        self.status_message = Some((
+            format!("Removed Portal #{} ({})", removed.id, removed.label),
+            false,
+        ));
         cx.notify();
         Some(removed)
+    }
+
+    pub fn clear_all_portals(&mut self, cx: &mut Context<Self>) -> usize {
+        let count = self.portals.len();
+        self.portals.clear();
+        self.pending_portal_src = None;
+        self.next_portal_id = 1;
+        if count > 0 {
+            self.status_message = Some((format!("Cleared {count} portal(s)"), false));
+        }
+        cx.notify();
+        count
+    }
+
+    pub fn cancel_pending_portal(&mut self, cx: &mut Context<Self>) {
+        if self.pending_portal_src.take().is_some() {
+            self.status_message = Some(("Cancelled armed portal source".to_string(), false));
+            cx.notify();
+        }
     }
 
     pub fn apply_synctex_forward(

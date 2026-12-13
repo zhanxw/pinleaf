@@ -1,3 +1,10 @@
+use std::time::Duration;
+
+use gpui::{
+    AnyView, Context, FontWeight, Render, SharedString, StatefulInteractiveElement, Window, div,
+    prelude::*, px, rgb,
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandId {
     ToggleFreeze,
@@ -75,12 +82,67 @@ pub struct CommandEntry {
     pub keywords: &'static str,
 }
 
-const fn platform_shortcut(mac: &'static str, other: &'static str) -> &'static str {
+pub(crate) const fn platform_shortcut(mac: &'static str, other: &'static str) -> &'static str {
     if cfg!(target_os = "macos") {
         mac
     } else {
         other
     }
+}
+
+pub(crate) struct HintTooltip {
+    hint: SharedString,
+    shortcut: Option<SharedString>,
+}
+
+impl Render for HintTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().pt(px(14.)).pl(px(4.)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2p5()
+                .py_1()
+                .rounded_md()
+                .bg(rgb(0x18181b))
+                .border_1()
+                .border_color(rgb(0x3f3f46))
+                .shadow_lg()
+                .text_xs()
+                .text_color(rgb(0xf4f4f5))
+                .child(self.hint.clone())
+                .when_some(self.shortcut.clone(), |card, sc| {
+                    card.child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(rgb(0x27272a))
+                            .border_1()
+                            .border_color(rgb(0x52525b))
+                            .text_color(rgb(0x93c5fd))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(sc),
+                    )
+                }),
+        )
+    }
+}
+
+pub(crate) fn attach_tooltip<E: StatefulInteractiveElement>(
+    el: E,
+    hint: impl Into<SharedString>,
+    shortcut: Option<&'static str>,
+) -> E {
+    let hint: SharedString = hint.into();
+    let shortcut: Option<SharedString> = shortcut.filter(|s| !s.is_empty()).map(SharedString::from);
+    el.tooltip_show_delay(Duration::from_millis(180))
+        .tooltip(move |_window, cx| -> AnyView {
+            let hint = hint.clone();
+            let shortcut = shortcut.clone();
+            cx.new(|_| HintTooltip { hint, shortcut }).into()
+        })
 }
 
 const COMMANDS: &[CommandEntry] = &[
@@ -380,7 +442,7 @@ const COMMANDS: &[CommandEntry] = &[
         category: "Navigation & Search",
         title: "Fit to Content Width",
         description: "Crop left/right white margins so body text fills the pane",
-        shortcut: "F10 / W",
+        shortcut: platform_shortcut("⇧W / F10", "Shift+W / F10"),
         keywords: "smart fit crop margin width",
     },
     CommandEntry {

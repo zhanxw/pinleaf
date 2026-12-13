@@ -29,6 +29,7 @@ use crate::actions::{
     VIEWPORT_CONTEXT, ZoomFitContentWidth, ZoomFitWidth, ZoomIn, ZoomOut,
 };
 use crate::app_state::{AppRegistry, focus_viewport_globally};
+use crate::command_popup::{attach_tooltip, platform_shortcut};
 use crate::external::{ExtensionContext, extract_first_doi, run_synctex_inverse_editor};
 use crate::session::{ColorMode, DocumentSession, scale_to_zoom_bucket};
 
@@ -579,6 +580,13 @@ impl PdfViewport {
         self.anchor.zoom = ZoomSpec::FitContentWidth;
         self.pan_x = 0.0;
         cx.notify();
+    }
+
+    pub fn cycle_zoom_fit(&mut self, cx: &mut Context<Self>) {
+        match next_unified_fit_zoom(self.anchor.zoom) {
+            ZoomSpec::FitContentWidth => self.zoom_fit_content_width(cx),
+            _ => self.zoom_fit_width(cx),
+        }
     }
 
     pub fn next_page(&mut self, cx: &mut Context<Self>) {
@@ -2202,11 +2210,23 @@ impl PdfViewport {
 
         let page_count = self.session.read(cx).page_count();
         let current_page = self.anchor.page.one_based();
+        let is_fit_content = matches!(self.anchor.zoom, ZoomSpec::FitContentWidth);
         let zoom_label = match self.anchor.zoom {
             ZoomSpec::FitWidth => "Fit W".to_string(),
             ZoomSpec::FitContentWidth => "Fit C".to_string(),
             ZoomSpec::FitPage => "Fit P".to_string(),
             ZoomSpec::Fixed(s) => format!("{:.0}%", s * 100.0),
+        };
+        let zoom_fit_hint = match self.anchor.zoom {
+            ZoomSpec::FitWidth => {
+                "Fit page width (click to crop side margins -> Fit C)".to_string()
+            }
+            ZoomSpec::FitContentWidth => {
+                "Fit content width, margins cropped (click for full page width -> Fit W)".to_string()
+            }
+            ZoomSpec::FitPage | ZoomSpec::Fixed(_) => format!(
+                "Zoom {zoom_label} (click for Fit W, click again for margin-cropped Fit C)"
+            ),
         };
 
         let header_bg = if self.frozen_feedback_active {
@@ -2244,8 +2264,9 @@ impl PdfViewport {
 
         // Left group: Lineage badge + Freeze button + Page nav
         let mut left = div().flex().items_center().gap_1p5();
-        left = left.child(
+        left = left.child(attach_tooltip(
             div()
+                .id(("trail-badge", self.id.0))
                 .px_1p5()
                 .py_0p5()
                 .rounded_sm()
@@ -2261,10 +2282,16 @@ impl PdfViewport {
                     rgb(0x1e40af)
                 })
                 .child(format!("#{trail_num}")),
-        );
+            if is_frozen {
+                format!("Reading trail pane #{trail_num} (frozen reference)")
+            } else {
+                format!("Reading trail pane #{trail_num} (active reader)")
+            },
+            None,
+        ));
 
         if let (Some(pnum), Some(pid)) = (parent_num, parent_id) {
-            left = left.child(
+            left = left.child(attach_tooltip(
                 div()
                     .id(("parent-link", self.id.0))
                     .px_1()
@@ -2277,11 +2304,13 @@ impl PdfViewport {
                     .on_click(move |_, window, cx| {
                         focus_viewport_globally(pid, Some(window), cx);
                     }),
-            );
+                format!("Focus parent pane #{pnum} in reading trail"),
+                None,
+            ));
         }
 
         left = left
-            .child(
+            .child(attach_tooltip(
                 div()
                     .id(("freeze-btn", self.id.0))
                     .px_2()
@@ -2302,8 +2331,14 @@ impl PdfViewport {
                     .hover(|s| s.opacity(0.9))
                     .child(if is_frozen { "LOCKED [F]" } else { "Freeze [F]" })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_freeze(cx))),
-            )
-            .child(
+                if is_frozen {
+                    "Unfreeze pane (unlock page, scroll, and zoom)"
+                } else {
+                    "Freeze pane (lock page, scroll, and zoom as a pinned reference)"
+                },
+                Some("F"),
+            ))
+            .child(attach_tooltip(
                 div()
                     .id(("portal-btn", self.id.0))
                     .px_1p5()
@@ -2330,9 +2365,15 @@ impl PdfViewport {
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.emit(ViewportEvent::RequestTogglePortalFollower(this.id));
                     })),
-            )
+                if is_follower {
+                    "Disable Scroll Portal follower mode on this pane"
+                } else {
+                    "Toggle Scroll Portal follower pane (auto-follows linked portals; press P to link)"
+                },
+                Some(platform_shortcut("⇧P", "Shift+P")),
+            ))
             .when_some(auto_scroll, |row, speed| {
-                row.child(
+                row.child(attach_tooltip(
                     div()
                         .id(("autoscroll-pill", self.id.0))
                         .px_1p5()
@@ -2343,9 +2384,11 @@ impl PdfViewport {
                         .cursor_pointer()
                         .child(format!("Auto {:.0}px/s", speed))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_auto_scroll(cx))),
-                )
+                    "Stop smooth auto-scroll (adjust speed with Alt+= / Alt+-)",
+                    Some("F6"),
+                ))
             })
-            .child(
+            .child(attach_tooltip(
                 div()
                     .id(("prev-pg", self.id.0))
                     .px_1p5()
@@ -2356,8 +2399,10 @@ impl PdfViewport {
                     .hover(|s| s.bg(rgb(0xd4d4d8)))
                     .child("<")
                     .on_click(cx.listener(|this, _, _, cx| this.prev_page(cx))),
-            )
-            .child(
+                "Previous page",
+                Some("PgUp"),
+            ))
+            .child(attach_tooltip(
                 div()
                     .id(("goto-pg-pill", self.id.0))
                     .px_1p5()
@@ -2378,8 +2423,10 @@ impl PdfViewport {
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.emit(ViewportEvent::RequestGoToPage(this.id));
                     })),
-            )
-            .child(
+                "Go to page... (or type <number>G)",
+                Some(platform_shortcut("⌥⌘G / ^G", "Ctrl+Alt+G / Ctrl+G")),
+            ))
+            .child(attach_tooltip(
                 div()
                     .id(("next-pg", self.id.0))
                     .px_1p5()
@@ -2390,7 +2437,9 @@ impl PdfViewport {
                     .hover(|s| s.bg(rgb(0xd4d4d8)))
                     .child(">")
                     .on_click(cx.listener(|this, _, _, cx| this.next_page(cx))),
-            );
+                "Next page",
+                Some("PgDn"),
+            ));
 
         // Center/Right group: Zoom + Area mode + Freeze-and-Branch actions
         let right = div()
@@ -2400,24 +2449,51 @@ impl PdfViewport {
             .child(pane_btn(
                 ("zoom-out", self.id.0),
                 "-",
+                "Zoom out",
+                Some(platform_shortcut("⌘-", "Ctrl+-")),
                 cx.listener(|this, _, _, cx| this.zoom_out(cx)),
             ))
-            .child(pane_btn(
-                ("zoom-fit", self.id.0),
-                zoom_label,
-                cx.listener(|this, _, _, cx| this.zoom_fit_width(cx)),
-            ))
-            .child(pane_btn(
-                ("zoom-fitc", self.id.0),
-                "FitC",
-                cx.listener(|this, _, _, cx| this.zoom_fit_content_width(cx)),
+            .child(attach_tooltip(
+                div()
+                    .id(("zoom-fit", self.id.0))
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded_sm()
+                    .bg(if is_fit_content {
+                        rgb(0xdbeafe)
+                    } else {
+                        rgb(0xe4e4e7)
+                    })
+                    .text_color(if is_fit_content {
+                        rgb(0x1e40af)
+                    } else {
+                        rgb(0x27272a)
+                    })
+                    .when(is_fit_content, |btn| btn.font_weight(FontWeight::MEDIUM))
+                    .cursor_pointer()
+                    .hover(|s| {
+                        s.bg(if is_fit_content {
+                            rgb(0xbfdbfe)
+                        } else {
+                            rgb(0xd4d4d8)
+                        })
+                    })
+                    .child(zoom_label)
+                    .on_click(cx.listener(|this, _, _, cx| this.cycle_zoom_fit(cx))),
+                zoom_fit_hint,
+                Some(platform_shortcut(
+                    "⌘0 Fit W · ⇧W / F10 Fit C",
+                    "Ctrl+0 Fit W · Shift+W / F10 Fit C",
+                )),
             ))
             .child(pane_btn(
                 ("zoom-in", self.id.0),
                 "+",
+                "Zoom in",
+                Some(platform_shortcut("⌘+", "Ctrl++")),
                 cx.listener(|this, _, _, cx| this.zoom_in(cx)),
             ))
-            .child(
+            .child(attach_tooltip(
                 div()
                     .id(("area-mode", self.id.0))
                     .px_1p5()
@@ -2436,10 +2512,18 @@ impl PdfViewport {
                     })
                     .child("Box")
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_area_mode(cx))),
-            )
+                if self.area_mode {
+                    "Exit Area Box mode (drag on page to annotate a figure or region)"
+                } else {
+                    "Area Box mode: drag a rectangle to annotate figures or equations"
+                },
+                Some(platform_shortcut("A / ⌥Drag", "A / Alt+Drag")),
+            ))
             .child(pane_btn(
                 ("split-r", self.id.0),
                 "Freeze+Split R",
+                "Freeze this pane and open a new reading pane on the right",
+                Some(platform_shortcut("⌘D", "Ctrl+D")),
                 cx.listener(|this, _, _, cx| {
                     cx.emit(ViewportEvent::RequestFreezeAndSplit {
                         id: this.id,
@@ -2450,6 +2534,8 @@ impl PdfViewport {
             .child(pane_btn(
                 ("split-d", self.id.0),
                 "Split D",
+                "Freeze this pane and open a new reading pane below",
+                Some(platform_shortcut("⇧⌘D", "Ctrl+Shift+D")),
                 cx.listener(|this, _, _, cx| {
                     cx.emit(ViewportEvent::RequestFreezeAndSplit {
                         id: this.id,
@@ -2460,6 +2546,8 @@ impl PdfViewport {
             .child(pane_btn(
                 ("new-win", self.id.0),
                 "+Win",
+                "Freeze this pane and branch a new window at the same position",
+                Some(platform_shortcut("⇧⌘N", "Ctrl+Shift+N")),
                 cx.listener(|this, _, _, cx| {
                     cx.emit(ViewportEvent::RequestFreezeAndNewWindow(this.id));
                 }),
@@ -2467,6 +2555,8 @@ impl PdfViewport {
             .child(pane_btn(
                 ("pop-out", self.id.0),
                 "Pop",
+                "Detach this split pane into its own standalone window",
+                Some(platform_shortcut("⌥⌘W", "Ctrl+Alt+W")),
                 cx.listener(|this, _, _, cx| {
                     cx.emit(ViewportEvent::RequestDetachToWindow(this.id));
                 }),
@@ -2474,6 +2564,8 @@ impl PdfViewport {
             .child(pane_btn(
                 ("close-pane", self.id.0),
                 "x",
+                "Close this pane (or window if it is the last pane)",
+                Some(platform_shortcut("⌘W", "Ctrl+W")),
                 cx.listener(|this, _, _, cx| {
                     cx.emit(ViewportEvent::RequestClose(this.id));
                 }),
@@ -2508,27 +2600,35 @@ impl PdfViewport {
             .into_iter()
             .take(4)
             .enumerate()
-            .map(|(idx, (_name, color))| {
+            .map(|(idx, (name, color))| {
                 let swatch_u32 = color.to_u32_rgba(Some(1.0));
-                div()
-                    .id(("sel-swatch", idx))
-                    .size(px(16.))
-                    .rounded_full()
-                    .bg(rgba(swatch_u32))
-                    .border_1()
-                    .border_color(rgb(0x52525b))
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.commit_text_annotation(
-                            AnnotationKind::Highlight,
-                            None,
-                            color,
-                            false,
-                            window,
-                            cx,
-                        );
-                    }))
+                attach_tooltip(
+                    div()
+                        .id(("sel-swatch", idx))
+                        .size(px(16.))
+                        .rounded_full()
+                        .bg(rgba(swatch_u32))
+                        .border_1()
+                        .border_color(rgb(0x52525b))
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.commit_text_annotation(
+                                AnnotationKind::Highlight,
+                                None,
+                                color,
+                                false,
+                                window,
+                                cx,
+                            );
+                        })),
+                    format!("Highlight selection ({name})"),
+                    if idx == 0 {
+                        Some(platform_shortcut("⌘H", "Ctrl+H"))
+                    } else {
+                        None
+                    },
+                )
             });
 
         Some(
@@ -2549,7 +2649,7 @@ impl PdfViewport {
                 .border_color(rgb(0x3f3f46))
                 .shadow_md()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
+                .child(attach_tooltip(
                     div()
                         .id(("sel-copy", self.id.0))
                         .px_1p5()
@@ -2559,9 +2659,11 @@ impl PdfViewport {
                         .hover(|s| s.bg(rgb(0x3f3f46)))
                         .child("Copy")
                         .on_click(cx.listener(|this, _, _, cx| this.copy_selection(cx))),
-                )
+                    "Copy selected text",
+                    Some(platform_shortcut("⌘C", "Ctrl+C")),
+                ))
                 .children(swatches)
-                .child(
+                .child(attach_tooltip(
                     div()
                         .id(("sel-ul", self.id.0))
                         .px_1p5()
@@ -2573,8 +2675,10 @@ impl PdfViewport {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.underline_selection(window, cx);
                         })),
-                )
-                .child(
+                    "Underline selected text",
+                    Some("U"),
+                ))
+                .child(attach_tooltip(
                     div()
                         .id(("sel-strike", self.id.0))
                         .px_1p5()
@@ -2586,8 +2690,10 @@ impl PdfViewport {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.strikeout_selection(window, cx);
                         })),
-                )
-                .child(
+                    "Strike out selected text",
+                    Some("S"),
+                ))
+                .child(attach_tooltip(
                     div()
                         .id(("sel-note", self.id.0))
                         .px_1p5()
@@ -2600,8 +2706,10 @@ impl PdfViewport {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.annotate_selection_with_note(window, cx);
                         })),
-                )
-                .child(
+                    "Highlight selection and add a note",
+                    Some(platform_shortcut("⌘M", "Ctrl+M")),
+                ))
+                .child(attach_tooltip(
                     div()
                         .id(("sel-scholar", self.id.0))
                         .px_1p5()
@@ -2614,7 +2722,9 @@ impl PdfViewport {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.lookup_selection_scholar(cx);
                         })),
-                )
+                    "Lookup selection on Google Scholar or DOI",
+                    Some(platform_shortcut("⇧⌘K", "Ctrl+Shift+K")),
+                ))
                 .into_any_element(),
         )
     }
@@ -3577,22 +3687,36 @@ impl Render for PdfViewport {
     }
 }
 
+pub(crate) const fn next_unified_fit_zoom(current: ZoomSpec) -> ZoomSpec {
+    match current {
+        ZoomSpec::FitWidth => ZoomSpec::FitContentWidth,
+        ZoomSpec::FitContentWidth => ZoomSpec::FitWidth,
+        ZoomSpec::Fixed(_) | ZoomSpec::FitPage => ZoomSpec::FitWidth,
+    }
+}
+
 fn pane_btn(
     id: (&'static str, u64),
     label: impl Into<gpui::SharedString>,
+    hint: impl Into<gpui::SharedString>,
+    shortcut: Option<&'static str>,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    div()
-        .id(id)
-        .px_1p5()
-        .py_0p5()
-        .rounded_sm()
-        .bg(rgb(0xe4e4e7))
-        .text_color(rgb(0x27272a))
-        .cursor_pointer()
-        .hover(|s| s.bg(rgb(0xd4d4d8)))
-        .child(label.into())
-        .on_click(on_click)
+    attach_tooltip(
+        div()
+            .id(id)
+            .px_1p5()
+            .py_0p5()
+            .rounded_sm()
+            .bg(rgb(0xe4e4e7))
+            .text_color(rgb(0x27272a))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(0xd4d4d8)))
+            .child(label.into())
+            .on_click(on_click),
+        hint,
+        shortcut,
+    )
 }
 
 fn norm_rect_to_bounds(rect: NormRect, page_bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
@@ -3713,5 +3837,26 @@ mod tests {
         assert_eq!(set.len(), 120);
         assert_eq!(labels[0], "aa");
         assert!(labels.iter().all(|l| l.len() == 2 && l.chars().all(|c| c.is_ascii_lowercase())));
+    }
+
+    #[test]
+    fn next_unified_fit_zoom_cycles_fit_width_and_content_width() {
+        // Default FitWidth toggles to FitContentWidth, and back to FitWidth.
+        assert_eq!(
+            next_unified_fit_zoom(ZoomSpec::FitWidth),
+            ZoomSpec::FitContentWidth
+        );
+        assert_eq!(
+            next_unified_fit_zoom(ZoomSpec::FitContentWidth),
+            ZoomSpec::FitWidth
+        );
+        // Custom fixed percentage or FitPage resets to FitWidth on first click, then FitContentWidth on second click.
+        let from_fixed = next_unified_fit_zoom(ZoomSpec::Fixed(1.35));
+        assert_eq!(from_fixed, ZoomSpec::FitWidth);
+        assert_eq!(next_unified_fit_zoom(from_fixed), ZoomSpec::FitContentWidth);
+        assert_eq!(
+            next_unified_fit_zoom(ZoomSpec::FitPage),
+            ZoomSpec::FitWidth
+        );
     }
 }

@@ -121,26 +121,40 @@ DMG_SIZE_MB="$((STAGING_MB + 80))"
 /usr/bin/hdiutil create -volname "Pinleaf" -srcfolder "$STAGING_DIR" -fs HFS+ -nospotlight -size "${DMG_SIZE_MB}m" -ov -format UDZO "$DMG_PATH"
 rm -rf "$STAGING_DIR"
 
+INSTALLED_APP=""
 if [[ "$NO_INSTALL" -eq 0 ]]; then
-    USER_APPS="$HOME/Applications"
-    if mkdir -p "$USER_APPS" 2>/dev/null && [[ -w "$USER_APPS" ]]; then
-        INSTALLED_APP="$USER_APPS/Pinleaf.app"
+    if [[ -d "/Applications" && -w "/Applications" ]]; then
+        TARGET_APPS="/Applications"
+        STALE_APP="$HOME/Applications/Pinleaf.app"
+    else
+        TARGET_APPS="$HOME/Applications"
+        STALE_APP=""
+    fi
+
+    if mkdir -p "$TARGET_APPS" 2>/dev/null && [[ -w "$TARGET_APPS" ]]; then
+        INSTALLED_APP="$TARGET_APPS/Pinleaf.app"
         echo "==> Installing $INSTALLED_APP..."
         rm -rf "$INSTALLED_APP"
         cp -R -p "$APP_DIR" "$INSTALLED_APP"
+        if [[ -n "$STALE_APP" && -d "$STALE_APP" ]]; then
+            echo "==> Removing duplicate $STALE_APP..."
+            if [[ -x "$LSREGISTER" ]]; then
+                "$LSREGISTER" -u "$STALE_APP" >/dev/null 2>&1 || true
+            fi
+            rm -rf "$STALE_APP"
+        fi
         if [[ -x "$LSREGISTER" ]]; then
+            "$LSREGISTER" -u "$APP_DIR" >/dev/null 2>&1 || true
             "$LSREGISTER" -f "$INSTALLED_APP" >/dev/null 2>&1 || true
         fi
     fi
-fi
-
-if [[ -x "$LSREGISTER" ]]; then
+elif [[ -x "$LSREGISTER" ]]; then
     "$LSREGISTER" -f "$APP_DIR" >/dev/null 2>&1 || true
 fi
 
 echo "==> Packaging complete:"
 echo "    App: $APP_DIR"
 echo "    DMG: $DMG_PATH"
-if [[ "$NO_INSTALL" -eq 0 ]] && [[ -d "$HOME/Applications/Pinleaf.app" ]]; then
-    echo "    Installed: $HOME/Applications/Pinleaf.app"
+if [[ -n "$INSTALLED_APP" && -d "$INSTALLED_APP" ]]; then
+    echo "    Installed: $INSTALLED_APP"
 fi

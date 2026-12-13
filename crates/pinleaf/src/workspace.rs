@@ -27,7 +27,8 @@ use crate::actions::{
 };
 use crate::app_state::{AppRegistry, navigate_viewport_globally, sync_portal_followers};
 use crate::command_popup::{
-    CommandEntry, CommandId, command_scroll_child_index, filter_commands, parse_page_jump_query,
+    CommandEntry, CommandId, attach_tooltip, command_scroll_child_index, filter_commands,
+    parse_page_jump_query, platform_shortcut,
 };
 use crate::external::run_shell_extension_blocking;
 use crate::file_picker::{
@@ -288,6 +289,8 @@ pub struct WindowWorkspace {
     file_picker_focus_handle: FocusHandle,
     last_file_picker_dir: Option<PathBuf>,
     welcome_mode: bool,
+    welcome_selected_idx: usize,
+    welcome_scroll_handle: ScrollHandle,
     welcome_focus_handle: FocusHandle,
     next_split_id: u64,
     active_split_drag: Option<(u64, Axis, Rc<Cell<Bounds<Pixels>>>)>,
@@ -347,6 +350,8 @@ impl WindowWorkspace {
     ) -> Self {
         let mut ws = Self::new_with_anchor(session, None, ReadingAnchor::default(), window, cx);
         ws.welcome_mode = true;
+        ws.welcome_selected_idx = 0;
+        ws.welcome_scroll_handle.scroll_to_top_of_item(0);
         ws.pending_focus = Some(ws.welcome_focus_handle.clone());
         let win_id = window.window_handle().window_id();
         cx.update_global::<AppRegistry, _>(|reg, _| {
@@ -426,6 +431,8 @@ impl WindowWorkspace {
             file_picker_focus_handle: cx.focus_handle(),
             last_file_picker_dir: Some(initial_picker_dir),
             welcome_mode: false,
+            welcome_selected_idx: 0,
+            welcome_scroll_handle: ScrollHandle::new(),
             welcome_focus_handle: cx.focus_handle(),
             next_split_id: 1,
             active_split_drag: None,
@@ -659,18 +666,10 @@ impl WindowWorkspace {
 
         let session = self.session.clone();
         let bounds = Bounds::centered(None, size(px(900.), px(780.)), cx);
-        let title = format!("Pinleaf — {} (Detached)", session.read(cx).title);
-        let _ = cx.open_window(
-            WindowOptions::default()
-                .window_bounds(WindowBounds::Windowed(bounds))
-                .titlebar(Some(TitlebarOptions {
-                    title: Some(title.into()),
-                    ..Default::default()
-                })),
-            move |window, cx| {
-                cx.new(|cx| WindowWorkspace::from_existing_viewport(session, detached_vp, window, cx))
-            },
-        );
+        let title = format!("{} (Detached)", session.read(cx).title);
+        let _ = cx.open_window(pinleaf_window_options(bounds, title), move |window, cx| {
+            cx.new(|cx| WindowWorkspace::from_existing_viewport(session, detached_vp, window, cx))
+        });
         cx.activate(true);
         cx.notify();
     }
@@ -706,6 +705,8 @@ impl WindowWorkspace {
         }
 
         self.welcome_mode = true;
+        self.welcome_selected_idx = 0;
+        self.welcome_scroll_handle.scroll_to_top_of_item(0);
         self.pending_focus = Some(self.welcome_focus_handle.clone());
         cx.notify();
     }
@@ -2219,93 +2220,142 @@ impl WindowWorkspace {
         .detach();
     }
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_toolbar(&self, is_fullscreen: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let session = self.session.read(cx);
         let dirty = session.annotations.is_dirty();
         let can_undo = session.annotations.can_undo();
         let can_redo = session.annotations.can_redo();
         let ann_count = session.annotations.all_sorted().len();
+        let portal_count = session.portals.len();
+        let notes_btn_label = if portal_count > 0 {
+            format!("Notes ({ann_count}+{portal_count}P)")
+        } else {
+            format!("Notes ({ann_count})")
+        };
         let color_mode = session.color_mode;
+        let display_title = if dirty {
+            format!("{} *", session.title)
+        } else {
+            session.title.clone()
+        };
         let app_icon = cx.global::<AppRegistry>().app_icon.clone();
+        let left_inset = titlebar_left_inset(is_fullscreen);
 
         div()
+            .id("unified-titlebar")
+            .flex_shrink_0()
+            .w_full()
+            .min_h(px(34.))
             .flex()
-            .flex_wrap()
             .items_center()
             .justify_between()
-            .gap_1p5()
-            .px_2p5()
+            .gap_2()
+            .pl(px(left_inset))
+            .pr_2p5()
             .py_1()
             .bg(rgb(0x18181b))
             .text_color(rgb(0xf4f4f5))
             .text_xs()
             .border_b_1()
             .border_color(rgb(0x27272a))
+            .on_mouse_down(MouseButton::Left, |event, window, _| {
+                if cfg!(target_os = "macos") {
+                    if event.click_count >= 2 {
+                        window.zoom_window();
+                    } else {
+                        window.start_window_move();
+                    }
+                }
+            })
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
+                    .flex_shrink_0()
                     .items_center()
                     .gap_1p5()
-                    .child(
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(attach_tooltip(
                         div()
                             .id("pinleaf-brand-btn")
                             .flex()
                             .items_center()
-                            .gap_1()
-                            .px_2()
+                            .justify_center()
+                            .px_1p5()
                             .py_0p5()
                             .rounded_sm()
                             .cursor_pointer()
                             .bg(if self.brand_menu_open {
                                 rgb(0x2563eb)
                             } else {
-                                rgb(0x1e3a8a)
+                                rgb(0x27272a)
                             })
-                            .hover(|s| s.bg(rgb(0x1d4ed8)))
-                            .text_color(rgb(0xe0f2fe))
-                            .font_weight(FontWeight::BOLD)
+                            .hover(|s| {
+                                s.bg(if self.brand_menu_open {
+                                    rgb(0x1d4ed8)
+                                } else {
+                                    rgb(0x3f3f46)
+                                })
+                            })
                             .child(img(app_icon).size(px(16.)))
-                            .child("Pinleaf")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_brand_menu(window, cx);
                             })),
-                    )
-                    .child(toolbar_btn(
-                        "open-pdf",
-                        "Open",
-                        self.file_picker_open,
-                        cx.listener(|this, _, window, cx| this.toggle_file_picker_popup(window, cx)),
+                        "Pinleaf menu (About, Open, Print, Save As, Shortcuts)",
+                        None,
                     ))
-                    .child(toolbar_btn(
-                        "recent-btn",
-                        "Recent",
-                        self.library_modal == Some(LibraryModalKind::RecentDocs),
-                        cx.listener(|this, _, window, cx| {
-                            this.toggle_library_modal(LibraryModalKind::RecentDocs, window, cx);
-                        }),
+                    .child(attach_tooltip(
+                        toolbar_btn(
+                            "open-pdf",
+                            "Open",
+                            self.file_picker_open,
+                            cx.listener(|this, _, window, cx| {
+                                this.toggle_file_picker_popup(window, cx)
+                            }),
+                        ),
+                        "Open PDF file or folder picker",
+                        Some(platform_shortcut("⌘O", "Ctrl+O")),
+                    ))
+                    .child(attach_tooltip(
+                        toolbar_btn(
+                            "recent-btn",
+                            "Recent",
+                            self.library_modal == Some(LibraryModalKind::RecentDocs),
+                            cx.listener(|this, _, window, cx| {
+                                this.toggle_library_modal(LibraryModalKind::RecentDocs, window, cx);
+                            }),
+                        ),
+                        "Quick-open recently viewed PDFs",
+                        Some(platform_shortcut("⇧⌘O", "Ctrl+Shift+O")),
                     ))
                     .when(can_undo, |row| {
-                        row.child(toolbar_btn(
-                            "undo-btn",
-                            "Undo",
-                            false,
-                            cx.listener(|this, _, _, cx| {
-                                this.session.update(cx, |s, cx| s.undo(cx));
-                            }),
+                        row.child(attach_tooltip(
+                            toolbar_btn(
+                                "undo-btn",
+                                "Undo",
+                                false,
+                                cx.listener(|this, _, _, cx| {
+                                    this.session.update(cx, |s, cx| s.undo(cx));
+                                }),
+                            ),
+                            "Undo annotation change",
+                            Some(platform_shortcut("⌘Z", "Ctrl+Z")),
                         ))
                     })
                     .when(can_redo, |row| {
-                        row.child(toolbar_btn(
-                            "redo-btn",
-                            "Redo",
-                            false,
-                            cx.listener(|this, _, _, cx| {
-                                this.session.update(cx, |s, cx| s.redo(cx));
-                            }),
+                        row.child(attach_tooltip(
+                            toolbar_btn(
+                                "redo-btn",
+                                "Redo",
+                                false,
+                                cx.listener(|this, _, _, cx| {
+                                    this.session.update(cx, |s, cx| s.redo(cx));
+                                }),
+                            ),
+                            "Redo annotation change",
+                            Some(platform_shortcut("⇧⌘Z", "Ctrl+Shift+Z")),
                         ))
                     })
-                    .child(
+                    .child(attach_tooltip(
                         div()
                             .id("save-btn")
                             .px_2()
@@ -2328,54 +2378,156 @@ impl WindowWorkspace {
                             })
                             .child(if dirty { "Save *" } else { "Save" })
                             .on_click(cx.listener(|this, _, _, cx| this.trigger_save(false, cx))),
+                        if dirty {
+                            "Save unsaved annotations into PDF"
+                        } else {
+                            "Save PDF annotations"
+                        },
+                        Some(platform_shortcut("⌘S", "Ctrl+S")),
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(32.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(rgb(0xa1a1aa))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(display_title),
                     ),
             )
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
+                    .flex_shrink_0()
                     .items_center()
                     .gap_1p5()
-                    .child(toolbar_btn(
-                        "thumbs-btn",
-                        "Pages",
-                        self.thumbnails_open,
-                        cx.listener(|this, _, _, cx| this.toggle_thumbnails(cx)),
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(attach_tooltip(
+                        toolbar_btn(
+                            "thumbs-btn",
+                            "Pages",
+                            self.thumbnails_open,
+                            cx.listener(|this, _, _, cx| this.toggle_thumbnails(cx)),
+                        ),
+                        "Toggle page thumbnails sidebar strip (Grid overview: Alt+Cmd+T)",
+                        Some(platform_shortcut("⇧⌘T", "Ctrl+Shift+T")),
                     ))
-                    .child(toolbar_btn(
-                        "toc-btn",
-                        "TOC",
-                        self.toc_popup_open,
-                        cx.listener(|this, _, window, cx| this.toggle_toc_popup(window, cx)),
+                    .child(attach_tooltip(
+                        toolbar_btn(
+                            "toc-btn",
+                            "TOC",
+                            self.toc_popup_open,
+                            cx.listener(|this, _, window, cx| this.toggle_toc_popup(window, cx)),
+                        ),
+                        "Table of Contents",
+                        Some(platform_shortcut("T / ⌘T", "T / Ctrl+T")),
                     ))
-                    .child(toolbar_btn(
-                        "find-btn",
-                        "Find",
-                        self.search_bar_open,
-                        cx.listener(|this, _, window, cx| this.open_search_bar(window, cx)),
+                    .child(attach_tooltip(
+                        toolbar_btn(
+                            "find-btn",
+                            "Find",
+                            self.search_bar_open,
+                            cx.listener(|this, _, window, cx| this.open_search_bar(window, cx)),
+                        ),
+                        "Search document text (supports regex with re:)",
+                        Some(platform_shortcut("⌘F", "Ctrl+F")),
                     ))
-                    .child(toolbar_btn(
-                        "sidebar-btn",
-                        format!("Notes ({ann_count})"),
-                        self.sidebar_open,
-                        cx.listener(|this, _, _, cx| {
-                            this.sidebar_open = !this.sidebar_open;
-                            cx.notify();
-                        }),
+                    .child(attach_tooltip(
+                        toolbar_btn(
+                            "sidebar-btn",
+                            notes_btn_label,
+                            self.sidebar_open,
+                            cx.listener(|this, _, _, cx| {
+                                this.sidebar_open = !this.sidebar_open;
+                                cx.notify();
+                            }),
+                        ),
+                        "Toggle Notes, Annotations & Scroll Portals sidebar",
+                        Some(platform_shortcut("⇧⌘A", "Ctrl+Shift+A")),
                     ))
-                    .child(toolbar_btn(
-                        "theme-btn",
-                        color_mode.label(),
-                        color_mode != ColorMode::Light,
-                        cx.listener(|this, _, _, cx| {
-                            this.session.update(cx, |s, cx| s.cycle_color_mode(cx));
-                        }),
+                    .child(attach_tooltip(
+                        toolbar_btn(
+                            "theme-btn",
+                            color_mode.label(),
+                            color_mode != ColorMode::Light,
+                            cx.listener(|this, _, _, cx| {
+                                this.session.update(cx, |s, cx| s.cycle_color_mode(cx));
+                            }),
+                        ),
+                        "Cycle reading theme (Light / Dark / Sepia / Custom)",
+                        Some("F8"),
                     ))
-                    .child(toolbar_btn(
-                        "commands-btn",
-                        "/ Cmds",
-                        self.command_popup_open,
-                        cx.listener(|this, _, window, cx| this.toggle_command_popup(window, cx)),
+                    .child(attach_tooltip(
+                        toolbar_btn(
+                            "commands-btn",
+                            "/ Cmds",
+                            self.command_popup_open,
+                            cx.listener(|this, _, window, cx| this.toggle_command_popup(window, cx)),
+                        ),
+                        "Open Commands & Keyboard Shortcuts palette",
+                        Some("/ or ?"),
+                    )),
+            )
+    }
+
+    fn render_presentation_drag_strip(
+        &self,
+        is_fullscreen: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let left_inset = titlebar_left_inset(is_fullscreen);
+        let doc_title = self.session.read(cx).title.clone();
+
+        div()
+            .id("presentation-titlebar")
+            .flex_shrink_0()
+            .w_full()
+            .min_h(px(34.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .pl(px(left_inset))
+            .pr_2p5()
+            .py_1()
+            .bg(rgb(0x18181b))
+            .text_color(rgb(0xa1a1aa))
+            .text_xs()
+            .border_b_1()
+            .border_color(rgb(0x27272a))
+            .on_mouse_down(MouseButton::Left, |event, window, _| {
+                if cfg!(target_os = "macos") {
+                    if event.click_count >= 2 {
+                        window.zoom_window();
+                    } else {
+                        window.start_window_move();
+                    }
+                }
+            })
+            .child(div().flex_1().min_w_0().truncate().child(doc_title))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(attach_tooltip(
+                        toolbar_btn(
+                            "exit-presentation-btn",
+                            "Exit Presentation [F5]",
+                            false,
+                            cx.listener(|this, _, window, cx| {
+                                this.toggle_presentation_mode(window, cx);
+                            }),
+                        ),
+                        "Exit presentation mode",
+                        Some("F5 / Esc"),
                     )),
             )
     }
@@ -2417,8 +2569,9 @@ impl WindowWorkspace {
         )
     }
 
-    fn render_brand_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_brand_menu(&self, is_fullscreen: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let ver_badge = format!("v{}", env!("CARGO_PKG_VERSION"));
+        let menu_left = titlebar_left_inset(is_fullscreen);
         let menu_row = |id: &'static str,
                         label: &'static str,
                         hint: &str,
@@ -2470,8 +2623,8 @@ impl WindowWorkspace {
                     .id("brand-menu-card")
                     .key_context(OVERLAY_POPUP_CONTEXT)
                     .absolute()
-                    .top(px(34.))
-                    .left(px(10.))
+                    .top(px(36.))
+                    .left(px(menu_left))
                     .w(px(236.))
                     .py_1()
                     .rounded_md()
@@ -2762,14 +2915,40 @@ impl WindowWorkspace {
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let all_items = self
-            .session
-            .read(cx)
-            .annotations
-            .all_sorted()
-            .into_iter()
-            .cloned()
-            .collect::<Vec<_>>();
+        let (all_items, mut portals, pending_portal_src) = {
+            let s = self.session.read(cx);
+            (
+                s.annotations
+                    .all_sorted()
+                    .into_iter()
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                s.portals.clone(),
+                s.pending_portal_src,
+            )
+        };
+        portals.sort_by(|a, b| {
+            a.src_page
+                .0
+                .cmp(&b.src_page.0)
+                .then_with(|| a.src_focal_y.total_cmp(&b.src_focal_y))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let active_vp = self.active_viewport_entity(cx);
+        let active_anchor = active_vp.read(cx).anchor;
+        let active_vp_id = active_vp.read(cx).id;
+        let active_portal_id =
+            find_active_portal(&portals, active_anchor.page, active_anchor.focal_norm.y)
+                .map(|p| p.id);
+
+        let mut local_vps = Vec::new();
+        self.root.all_viewports(&mut local_vps);
+        let follower_vp_id = local_vps.iter().find_map(|vp_ent| {
+            let vp = vp_ent.read(cx);
+            vp.portal_follower.then_some(vp.id)
+        });
+        let has_follower = follower_vp_id.is_some();
 
         let mut cat_counts: Vec<(char, usize)> = Vec::new();
         for ann in &all_items {
@@ -2792,9 +2971,10 @@ impl WindowWorkspace {
                 .collect(),
             None => all_items,
         };
+        let portal_count = portals.len();
 
         div()
-            .w(px(270.))
+            .w(px(286.))
             .h_full()
             .flex()
             .flex_col()
@@ -2803,183 +2983,623 @@ impl WindowWorkspace {
             .border_color(rgb(0xd4d4d8))
             .child(
                 div()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(rgb(0xe4e4e7))
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0x18181b))
-                            .child(format!("Annotations ({}/{})", items.len(), total_count)),
-                    )
-                    .when(!cat_counts.is_empty(), |hdr| {
-                        hdr.child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .id("sb-cat-all")
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded_sm()
-                                        .cursor_pointer()
-                                        .text_xs()
-                                        .bg(if active_filter.is_none() {
-                                            rgb(0x2563eb)
-                                        } else {
-                                            rgb(0xe4e4e7)
-                                        })
-                                        .text_color(if active_filter.is_none() {
-                                            rgb(0xffffff)
-                                        } else {
-                                            rgb(0x27272a)
-                                        })
-                                        .child("All")
-                                        .on_click(cx.listener(|ws, _, _, cx| {
-                                            ws.sidebar_category_filter = None;
-                                            cx.notify();
-                                        })),
-                                )
-                                .children(cat_counts.into_iter().map(|(cat, count)| {
-                                    let is_active = active_filter == Some(cat);
-                                    let (lbl, _) = highlight_category_spec(cat);
-                                    div()
-                                        .id(("sb-cat", cat as u64))
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded_sm()
-                                        .cursor_pointer()
-                                        .text_xs()
-                                        .bg(if is_active {
-                                            rgb(0x2563eb)
-                                        } else {
-                                            rgb(0xe4e4e7)
-                                        })
-                                        .text_color(if is_active {
-                                            rgb(0xffffff)
-                                        } else {
-                                            rgb(0x27272a)
-                                        })
-                                        .child(format!("{cat}:{lbl} ({count})"))
-                                        .on_click(cx.listener(move |ws, _, _, cx| {
-                                            ws.sidebar_category_filter = if is_active {
-                                                None
-                                            } else {
-                                                Some(cat)
-                                            };
-                                            cx.notify();
-                                        }))
-                                })),
-                        )
-                    }),
-            )
-            .child(
-                div()
                     .id("sidebar-list")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .p_2()
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .when(items.is_empty(), |col| {
-                        col.child(
-                            div()
-                                .p_3()
-                                .text_xs()
-                                .text_color(rgb(0x71717a))
-                                .child("Drag over text to highlight, or press H + [a-z] for a typed category."),
-                        )
-                    })
-                    .children(items.into_iter().enumerate().map(|(idx, ann)| {
-                        let kind_label = match ann.kind {
-                            AnnotationKind::Highlight => "Highlight",
-                            AnnotationKind::Underline => "Underline",
-                            AnnotationKind::StrikeOut => "StrikeOut",
-                            AnnotationKind::AreaNote => "Area",
-                            AnnotationKind::StickyNote => "Note",
-                        };
-                        let cat_badge = ann.category.map(|c| {
-                            let (lbl, _) = highlight_category_spec(c);
-                            format!("[{c}: {lbl}]")
-                        });
-                        let page_num = ann.page.one_based();
-                        let quote = ann.selected_text.clone().unwrap_or_default();
-                        let note = ann.note_contents.clone().unwrap_or_default();
-                        let dot_color = rgba(ann.color.to_u32_rgba(Some(1.0)));
-                        let ann_id = ann.id;
-                        let target_page = ann.page;
-                        let target_y = ann.bounds.min_y;
-
+                    // --- Scroll Portals section ---
+                    .child(
                         div()
-                            .id(("sb-ann", idx))
                             .flex_shrink_0()
-                            .p_2()
-                            .rounded_md()
-                            .bg(rgb(0xffffff))
-                            .border_1()
+                            .px_2p5()
+                            .py_2()
+                            .border_b_1()
                             .border_color(rgb(0xe4e4e7))
-                            .cursor_pointer()
-                            .hover(|s| s.border_color(rgb(0x2563eb)))
-                            .on_click(cx.listener(move |ws, _, window, cx| {
-                                ws.jump_to_annotation(ann_id, target_page, target_y, window, cx);
-                            }))
+                            .bg(rgb(0xf5f3ff))
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .justify_between()
+                                    .gap_1()
                                     .text_xs()
                                     .child(
                                         div()
                                             .flex()
                                             .items_center()
                                             .gap_1p5()
-                                            .child(div().size(px(10.)).rounded_full().bg(dot_color))
+                                            .child(
+                                                div()
+                                                    .size(px(8.))
+                                                    .rounded_full()
+                                                    .bg(rgb(0x7e22ce)),
+                                            )
                                             .child(
                                                 div()
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(0x27272a))
-                                                    .child(match cat_badge {
-                                                        Some(b) => format!("{kind_label} {b}"),
-                                                        None => kind_label.to_string(),
-                                                    }),
+                                                    .text_color(rgb(0x4c1d95))
+                                                    .child(format!(
+                                                        "Scroll Portals ({portal_count})"
+                                                    )),
                                             ),
                                     )
-                                    .child(div().text_color(rgb(0x71717a)).child(format!("p.{page_num}"))),
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(attach_tooltip(
+                                                div()
+                                                    .id("sb-portal-follower-btn")
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .cursor_pointer()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .bg(if has_follower {
+                                                        rgb(0x7e22ce)
+                                                    } else {
+                                                        rgb(0xede9fe)
+                                                    })
+                                                    .text_color(if has_follower {
+                                                        rgb(0xffffff)
+                                                    } else {
+                                                        rgb(0x5b21b6)
+                                                    })
+                                                    .hover(|s| s.opacity(0.9))
+                                                    .child(if has_follower {
+                                                        "Follower ON"
+                                                    } else {
+                                                        "Open Follower"
+                                                    })
+                                                    .on_click(cx.listener(move |ws, _, _, cx| {
+                                                        let target =
+                                                            follower_vp_id.unwrap_or(active_vp_id);
+                                                        ws.toggle_portal_follower(target, cx);
+                                                    })),
+                                                if has_follower {
+                                                    "Turn off Portal follower mode"
+                                                } else {
+                                                    "Open or enable a purple Portal follower pane"
+                                                },
+                                                Some(platform_shortcut("⇧P", "Shift+P")),
+                                            ))
+                                            .when(portal_count > 0, |row| {
+                                                row.child(attach_tooltip(
+                                                    div()
+                                                        .id("sb-portal-clear-btn")
+                                                        .px_1p5()
+                                                        .py_0p5()
+                                                        .rounded_sm()
+                                                        .cursor_pointer()
+                                                        .text_xs()
+                                                        .bg(rgb(0xfee2e2))
+                                                        .text_color(rgb(0x991b1b))
+                                                        .hover(|s| s.bg(rgb(0xfecaca)))
+                                                        .child("Clear")
+                                                        .on_click(cx.listener(|ws, _, _, cx| {
+                                                            ws.clear_all_portals_from_sidebar(cx);
+                                                        })),
+                                                    "Delete all portal links in this PDF",
+                                                    None,
+                                                ))
+                                            }),
+                                    ),
                             )
-                            .when(!quote.is_empty(), |card| {
-                                card.child(
+                            .when_some(pending_portal_src, |sec, (src_pg, _)| {
+                                sec.child(
                                     div()
-                                        .mt_1()
-                                        .text_xs()
-                                        .text_color(rgb(0x52525b))
-                                        .child(truncate_str(&quote, 90)),
-                                )
-                            })
-                            .when(!note.is_empty(), |card| {
-                                card.child(
-                                    div()
-                                        .mt_1()
-                                        .px_1p5()
+                                        .px_2()
                                         .py_1()
                                         .rounded_sm()
-                                        .bg(rgb(0xeff6ff))
+                                        .bg(rgb(0xfef3c7))
+                                        .border_1()
+                                        .border_color(rgb(0xf59e0b))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_1p5()
                                         .text_xs()
-                                        .text_color(rgb(0x1e3a8a))
-                                        .child(note),
+                                        .text_color(rgb(0x92400e))
+                                        .child(format!(
+                                            "Armed at p.{} -> scroll to target & press P",
+                                            src_pg.one_based()
+                                        ))
+                                        .child(
+                                            div()
+                                                .id("sb-portal-cancel-arm")
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .cursor_pointer()
+                                                .bg(rgb(0xfde68a))
+                                                .hover(|s| s.bg(rgb(0xfcd34d)))
+                                                .child("Cancel")
+                                                .on_click(cx.listener(|ws, _, _, cx| {
+                                                    ws.session.update(cx, |s, cx| {
+                                                        s.cancel_pending_portal(cx);
+                                                    });
+                                                })),
+                                        ),
                                 )
                             })
-                    })),
+                            .when(portal_count == 0 && pending_portal_src.is_none(), |sec| {
+                                sec.child(
+                                    div()
+                                        .px_1()
+                                        .py_0p5()
+                                        .text_xs()
+                                        .text_color(rgb(0x6d28d9))
+                                        .child("No portals yet. Opt+Click a ref -> press P, or press P at source then P at target."),
+                                )
+                            })
+                            .children(portals.into_iter().map(|portal| {
+                                let pid = portal.id;
+                                let src_page = portal.src_page;
+                                let src_y = portal.src_focal_y;
+                                let dst_anchor = portal.dst;
+                                let dst_page = dst_anchor.page;
+                                let is_matched = active_portal_id == Some(pid);
+
+                                div()
+                                    .id(("sb-portal", pid))
+                                    .flex_shrink_0()
+                                    .p_2()
+                                    .rounded_md()
+                                    .bg(rgb(0xffffff))
+                                    .border_1()
+                                    .border_color(if is_matched {
+                                        rgb(0x7e22ce)
+                                    } else {
+                                        rgb(0xddd6fe)
+                                    })
+                                    .cursor_pointer()
+                                    .hover(|s| s.border_color(rgb(0x7e22ce)))
+                                    .on_click(cx.listener(move |ws, _, _, cx| {
+                                        ws.jump_to_portal_source(src_page, src_y, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_1p5()
+                                            .text_xs()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .min_w_0()
+                                                    .child(
+                                                        div()
+                                                            .px_1()
+                                                            .py_0p5()
+                                                            .rounded_sm()
+                                                            .bg(if is_matched {
+                                                                rgb(0x7e22ce)
+                                                            } else {
+                                                                rgb(0xf3e8ff)
+                                                            })
+                                                            .text_color(if is_matched {
+                                                                rgb(0xffffff)
+                                                            } else {
+                                                                rgb(0x6b21a8)
+                                                            })
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .child(format!("#{pid}")),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .truncate()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(rgb(0x18181b))
+                                                            .child(portal.label),
+                                                    )
+                                                    .when(is_matched, |row| {
+                                                        row.child(
+                                                            div()
+                                                                .px_1()
+                                                                .rounded_sm()
+                                                                .bg(rgb(0xdcfce7))
+                                                                .text_color(rgb(0x166534))
+                                                                .child("Active"),
+                                                        )
+                                                    }),
+                                            )
+                                            .child(attach_tooltip(
+                                                div()
+                                                    .id(("sb-portal-del", pid))
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .cursor_pointer()
+                                                    .text_color(rgb(0x71717a))
+                                                    .hover(|s| {
+                                                        s.bg(rgb(0xfee2e2))
+                                                            .text_color(rgb(0x991b1b))
+                                                    })
+                                                    .child("x")
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        |_, _, cx| cx.stop_propagation(),
+                                                    )
+                                                    .on_click(cx.listener(move |ws, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        ws.delete_portal_from_sidebar(pid, cx);
+                                                    })),
+                                                "Delete this portal link",
+                                                Some(platform_shortcut("⌥P", "Alt+P")),
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .mt_1()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .text_xs()
+                                            .child(attach_tooltip(
+                                                div()
+                                                    .id(("sb-portal-src", pid))
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .bg(rgb(0xf4f4f5))
+                                                    .hover(|s| s.bg(rgb(0xe4e4e7)))
+                                                    .text_color(rgb(0x3f3f46))
+                                                    .child(format!(
+                                                        "Source p.{}",
+                                                        src_page.one_based()
+                                                    ))
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        |_, _, cx| cx.stop_propagation(),
+                                                    )
+                                                    .on_click(cx.listener(move |ws, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        ws.jump_to_portal_source(
+                                                            src_page, src_y, cx,
+                                                        );
+                                                    })),
+                                                "Jump main reading pane to portal source",
+                                                None,
+                                            ))
+                                            .child(
+                                                div().text_color(rgb(0xa1a1aa)).child("->"),
+                                            )
+                                            .child(attach_tooltip(
+                                                div()
+                                                    .id(("sb-portal-dst", pid))
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .bg(rgb(0xf3e8ff))
+                                                    .hover(|s| s.bg(rgb(0xe9d5ff)))
+                                                    .text_color(rgb(0x6b21a8))
+                                                    .child(format!(
+                                                        "Target p.{}",
+                                                        dst_page.one_based()
+                                                    ))
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        |_, _, cx| cx.stop_propagation(),
+                                                    )
+                                                    .on_click(cx.listener(move |ws, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        ws.jump_to_portal_target(dst_anchor, cx);
+                                                    })),
+                                                "Show portal target in follower (or active) pane",
+                                                None,
+                                            )),
+                                    )
+                            })),
+                    )
+                    // --- Annotations section header ---
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px_3()
+                            .py_2()
+                            .border_b_1()
+                            .border_color(rgb(0xe4e4e7))
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0x18181b))
+                                    .child(format!("Annotations ({}/{})", items.len(), total_count)),
+                            )
+                            .when(!cat_counts.is_empty(), |hdr| {
+                                hdr.child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .id("sb-cat-all")
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .cursor_pointer()
+                                                .text_xs()
+                                                .bg(if active_filter.is_none() {
+                                                    rgb(0x2563eb)
+                                                } else {
+                                                    rgb(0xe4e4e7)
+                                                })
+                                                .text_color(if active_filter.is_none() {
+                                                    rgb(0xffffff)
+                                                } else {
+                                                    rgb(0x27272a)
+                                                })
+                                                .child("All")
+                                                .on_click(cx.listener(|ws, _, _, cx| {
+                                                    ws.sidebar_category_filter = None;
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .children(cat_counts.into_iter().map(|(cat, count)| {
+                                            let is_active = active_filter == Some(cat);
+                                            let (lbl, _) = highlight_category_spec(cat);
+                                            div()
+                                                .id(("sb-cat", cat as u64))
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .cursor_pointer()
+                                                .text_xs()
+                                                .bg(if is_active {
+                                                    rgb(0x2563eb)
+                                                } else {
+                                                    rgb(0xe4e4e7)
+                                                })
+                                                .text_color(if is_active {
+                                                    rgb(0xffffff)
+                                                } else {
+                                                    rgb(0x27272a)
+                                                })
+                                                .child(format!("{cat}:{lbl} ({count})"))
+                                                .on_click(cx.listener(move |ws, _, _, cx| {
+                                                    ws.sidebar_category_filter = if is_active {
+                                                        None
+                                                    } else {
+                                                        Some(cat)
+                                                    };
+                                                    cx.notify();
+                                                }))
+                                        })),
+                                )
+                            }),
+                    )
+                    // --- Annotations cards ---
+                    .child(
+                        div()
+                            .p_2()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .when(items.is_empty(), |col| {
+                                col.child(
+                                    div()
+                                        .p_3()
+                                        .text_xs()
+                                        .text_color(rgb(0x71717a))
+                                        .child("Drag over text to highlight, or press H + [a-z] for a typed category."),
+                                )
+                            })
+                            .children(items.into_iter().enumerate().map(|(idx, ann)| {
+                                let kind_label = match ann.kind {
+                                    AnnotationKind::Highlight => "Highlight",
+                                    AnnotationKind::Underline => "Underline",
+                                    AnnotationKind::StrikeOut => "StrikeOut",
+                                    AnnotationKind::AreaNote => "Area",
+                                    AnnotationKind::StickyNote => "Note",
+                                };
+                                let cat_badge = ann.category.map(|c| {
+                                    let (lbl, _) = highlight_category_spec(c);
+                                    format!("[{c}: {lbl}]")
+                                });
+                                let page_num = ann.page.one_based();
+                                let quote = ann.selected_text.clone().unwrap_or_default();
+                                let note = ann.note_contents.clone().unwrap_or_default();
+                                let dot_color = rgba(ann.color.to_u32_rgba(Some(1.0)));
+                                let ann_id = ann.id;
+                                let target_page = ann.page;
+                                let target_y = ann.bounds.min_y;
+
+                                div()
+                                    .id(("sb-ann", idx))
+                                    .flex_shrink_0()
+                                    .p_2()
+                                    .rounded_md()
+                                    .bg(rgb(0xffffff))
+                                    .border_1()
+                                    .border_color(rgb(0xe4e4e7))
+                                    .cursor_pointer()
+                                    .hover(|s| s.border_color(rgb(0x2563eb)))
+                                    .on_click(cx.listener(move |ws, _, window, cx| {
+                                        ws.jump_to_annotation(
+                                            ann_id,
+                                            target_page,
+                                            target_y,
+                                            window,
+                                            cx,
+                                        );
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .text_xs()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .child(
+                                                        div()
+                                                            .size(px(10.))
+                                                            .rounded_full()
+                                                            .bg(dot_color),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(rgb(0x27272a))
+                                                            .child(match cat_badge {
+                                                                Some(b) => {
+                                                                    format!("{kind_label} {b}")
+                                                                }
+                                                                None => kind_label.to_string(),
+                                                            }),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_color(rgb(0x71717a))
+                                                    .child(format!("p.{page_num}")),
+                                            ),
+                                    )
+                                    .when(!quote.is_empty(), |card| {
+                                        card.child(
+                                            div()
+                                                .mt_1()
+                                                .text_xs()
+                                                .text_color(rgb(0x52525b))
+                                                .child(truncate_str(&quote, 90)),
+                                        )
+                                    })
+                                    .when(!note.is_empty(), |card| {
+                                        card.child(
+                                            div()
+                                                .mt_1()
+                                                .px_1p5()
+                                                .py_1()
+                                                .rounded_sm()
+                                                .bg(rgb(0xeff6ff))
+                                                .text_xs()
+                                                .text_color(rgb(0x1e3a8a))
+                                                .child(note),
+                                        )
+                                    })
+                            })),
+                    ),
             )
+    }
+
+    fn jump_to_portal_source(
+        &mut self,
+        src_page: PageIndex,
+        src_focal_y: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let page_h = self
+            .session
+            .read(cx)
+            .page_metas
+            .get(src_page.as_usize())
+            .map(|m| m.norm_height)
+            .unwrap_or(792.0);
+        let top_norm_y = (src_focal_y * page_h - 40.0).max(0.0);
+
+        // Prefer navigating a non-follower, unfrozen pane so any open Portal follower pane
+        // syncs to the linked target side-by-side.
+        let mut local_vps = Vec::new();
+        self.root.all_viewports(&mut local_vps);
+        let reader_vp = local_vps
+            .iter()
+            .find(|vp| {
+                let v = vp.read(cx);
+                !v.portal_follower && !v.freeze_state.is_frozen()
+            })
+            .cloned();
+
+        let source_id = if let Some(vp_ent) = reader_vp {
+            let id = vp_ent.read(cx).id;
+            self.focused_viewport = id;
+            vp_ent.update(cx, |vp, cx| {
+                vp.jump_to_page_offset_recorded(src_page, top_norm_y, cx);
+            });
+            id
+        } else {
+            self.navigate_focused_or_smart_route(src_page, top_norm_y, cx);
+            self.active_viewport_entity(cx).read(cx).id
+        };
+
+        let sess = self.session.clone();
+        sync_portal_followers(&sess, source_id, src_page, src_focal_y, cx);
+    }
+
+    fn jump_to_portal_target(&mut self, dst: ReadingAnchor, cx: &mut Context<Self>) {
+        let page_h = self
+            .session
+            .read(cx)
+            .page_metas
+            .get(dst.page.as_usize())
+            .map(|m| m.norm_height)
+            .unwrap_or(792.0);
+        let top_norm_y = (dst.focal_norm.y * page_h).max(0.0);
+
+        let mut local_vps = Vec::new();
+        self.root.all_viewports(&mut local_vps);
+        if let Some(follower_vp) = local_vps
+            .into_iter()
+            .find(|vp| vp.read(cx).portal_follower)
+        {
+            follower_vp.update(cx, |vp, cx| {
+                vp.navigate_to_page_offset(dst.page, top_norm_y, cx);
+            });
+        } else {
+            self.navigate_focused_or_smart_route(dst.page, top_norm_y, cx);
+        }
+    }
+
+    fn delete_portal_from_sidebar(&mut self, portal_id: u64, cx: &mut Context<Self>) {
+        let removed = self
+            .session
+            .update(cx, |s, cx| s.delete_portal_by_id(portal_id, cx));
+        if let Some(rem) = removed {
+            let mut local_vps = Vec::new();
+            self.root.all_viewports(&mut local_vps);
+            for vp_ent in local_vps {
+                vp_ent.update(cx, |vp, cx| {
+                    if vp.active_portal_label.as_deref() == Some(rem.label.as_str()) {
+                        vp.active_portal_label = None;
+                        cx.notify();
+                    }
+                });
+            }
+            self.sync_current_session_library(cx);
+        }
+    }
+
+    fn clear_all_portals_from_sidebar(&mut self, cx: &mut Context<Self>) {
+        let count = self.session.update(cx, |s, cx| s.clear_all_portals(cx));
+        if count > 0 {
+            let mut local_vps = Vec::new();
+            self.root.all_viewports(&mut local_vps);
+            for vp_ent in local_vps {
+                vp_ent.update(cx, |vp, cx| {
+                    if vp.active_portal_label.is_some() {
+                        vp.active_portal_label = None;
+                        cx.notify();
+                    }
+                });
+            }
+            self.sync_current_session_library(cx);
+        }
     }
 
     fn jump_to_annotation(
@@ -5228,7 +5848,15 @@ impl WindowWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.brand_menu_open {
+            if event.keystroke.key == "escape" {
+                self.close_brand_menu(window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.welcome_mode {
+            self.handle_welcome_key_down(event, window, cx);
             return;
         }
         if self.presentation_mode
@@ -5245,14 +5873,6 @@ impl WindowWorkspace {
         {
             self.toggle_presentation_mode(window, cx);
             cx.stop_propagation();
-            return;
-        }
-
-        if self.brand_menu_open {
-            if event.keystroke.key == "escape" {
-                self.close_brand_menu(window, cx);
-                cx.stop_propagation();
-            }
             return;
         }
 
@@ -5287,6 +5907,43 @@ impl WindowWorkspace {
         }
     }
 
+    fn welcome_recent_docs(&self, cx: &App) -> Vec<(String, PathBuf, u32)> {
+        let reg = cx.global::<AppRegistry>();
+        reg.library
+            .documents
+            .iter()
+            .filter(|d| d.path.is_file())
+            .take(5)
+            .map(|d| (d.title.clone(), d.path.clone(), d.last_page))
+            .collect()
+    }
+
+    fn activate_welcome_item(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.welcome_selected_idx = idx;
+        match idx {
+            0 => self.open_file_picker_popup(window, cx),
+            1 => self.prompt_open_file_native(cx),
+            2 => self.open_library_modal(LibraryModalKind::RecentDocs, window, cx),
+            3 => self.open_library_modal(LibraryModalKind::GlobalHighlights, window, cx),
+            4 => self.open_demo_session(cx),
+            5 => self.open_command_popup(window, cx),
+            _ => {
+                if let Some((_, path, last_page)) = self
+                    .welcome_recent_docs(cx)
+                    .get(idx - WELCOME_ACTION_COUNT)
+                    .cloned()
+                {
+                    self.open_or_switch_path_at_page(path, PageIndex(last_page), cx);
+                }
+            }
+        }
+    }
+
     fn handle_welcome_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -5315,22 +5972,77 @@ impl WindowWorkspace {
             return;
         }
         if ks.modifiers.platform && ks.modifiers.alt && ks.key == "o" {
+            self.welcome_selected_idx = 1;
             self.prompt_open_file_native(cx);
             cx.stop_propagation();
             return;
         }
-        if !ks.modifiers.platform && !ks.modifiers.control && !ks.modifiers.alt {
+
+        let total_items = WELCOME_ACTION_COUNT + self.welcome_recent_docs(cx).len();
+        let plain = !ks.modifiers.platform && !ks.modifiers.control && !ks.modifiers.alt;
+
+        if ks.key == "down"
+            || (ks.modifiers.control && ks.key == "n")
+            || (ks.key == "tab" && !ks.modifiers.shift)
+            || (plain && ks.key == "j")
+        {
+            let current = self.welcome_selected_idx.min(total_items - 1);
+            self.welcome_selected_idx = (current + 1) % total_items;
+            self.welcome_scroll_handle
+                .scroll_to_item(welcome_scroll_child_index(self.welcome_selected_idx));
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+
+        if ks.key == "up"
+            || (ks.modifiers.control && ks.key == "p")
+            || (ks.key == "tab" && ks.modifiers.shift)
+            || (plain && ks.key == "k")
+        {
+            let current = self.welcome_selected_idx.min(total_items - 1);
+            self.welcome_selected_idx = (current + total_items - 1) % total_items;
+            self.welcome_scroll_handle
+                .scroll_to_item(welcome_scroll_child_index(self.welcome_selected_idx));
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+
+        if ks.key == "home" {
+            self.welcome_selected_idx = 0;
+            self.welcome_scroll_handle.scroll_to_top_of_item(0);
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+
+        if ks.key == "end" {
+            self.welcome_selected_idx = total_items - 1;
+            self.welcome_scroll_handle
+                .scroll_to_item(welcome_scroll_child_index(self.welcome_selected_idx));
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+
+        if plain {
             match ks.key.as_str() {
-                "enter" | "o" => {
-                    self.open_file_picker_popup(window, cx);
+                "enter" | "space" => {
+                    let idx = self.welcome_selected_idx.min(total_items - 1);
+                    self.activate_welcome_item(idx, window, cx);
+                    cx.stop_propagation();
+                }
+                "o" => {
+                    self.activate_welcome_item(0, window, cx);
                     cx.stop_propagation();
                 }
                 "r" => {
-                    self.open_library_modal(LibraryModalKind::RecentDocs, window, cx);
+                    self.activate_welcome_item(2, window, cx);
                     cx.stop_propagation();
                 }
                 "d" => {
-                    self.open_demo_session(cx);
+                    self.activate_welcome_item(4, window, cx);
                     cx.stop_propagation();
                 }
                 _ => {}
@@ -5338,402 +6050,467 @@ impl WindowWorkspace {
         }
     }
 
-    fn render_welcome_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_welcome_toolbar(
+        &self,
+        is_fullscreen: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let app_icon = cx.global::<AppRegistry>().app_icon.clone();
+        let left_inset = titlebar_left_inset(is_fullscreen);
         div()
+            .id("welcome-unified-titlebar")
             .flex_shrink_0()
             .w_full()
-            .min_h(px(36.))
-            .px_2p5()
+            .min_h(px(34.))
+            .pl(px(left_inset))
+            .pr_2p5()
             .py_1()
             .bg(rgb(0x18181b))
             .border_b_1()
             .border_color(rgb(0x27272a))
             .flex()
-            .flex_wrap()
             .items_center()
             .justify_between()
-            .gap_1p5()
+            .gap_2()
             .text_xs()
+            .on_mouse_down(MouseButton::Left, |event, window, _| {
+                if cfg!(target_os = "macos") {
+                    if event.click_count >= 2 {
+                        window.zoom_window();
+                    } else {
+                        window.start_window_move();
+                    }
+                }
+            })
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
+                    .flex_shrink_0()
                     .items_center()
                     .gap_1p5()
-                    .child(
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(attach_tooltip(
                         div()
                             .id("brand-menu-btn")
                             .flex()
                             .items_center()
-                            .gap_1p5()
-                            .px_2()
+                            .justify_center()
+                            .px_1p5()
                             .py_0p5()
                             .rounded_sm()
                             .cursor_pointer()
                             .bg(if self.brand_menu_open {
                                 rgb(0x2563eb)
                             } else {
-                                rgb(0x1e3a8a)
+                                rgb(0x27272a)
                             })
-                            .hover(|s| s.bg(rgb(0x1d4ed8)))
-                            .text_color(rgb(0xe0f2fe))
-                            .font_weight(FontWeight::BOLD)
+                            .hover(|s| {
+                                s.bg(if self.brand_menu_open {
+                                    rgb(0x1d4ed8)
+                                } else {
+                                    rgb(0x3f3f46)
+                                })
+                            })
                             .child(img(app_icon).size(px(16.)))
-                            .child("Pinleaf")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_brand_menu(window, cx);
                             })),
-                    )
-                    .child(toolbar_btn(
-                        "welcome-tb-open",
-                        "Open (Cmd+O)",
-                        self.file_picker_open,
-                        cx.listener(|this, _, window, cx| this.toggle_file_picker_popup(window, cx)),
+                        "Pinleaf menu (About, Open, Shortcuts)",
+                        None,
                     ))
-                    .child(toolbar_btn(
-                        "welcome-tb-recent",
-                        "Recent (Shift+Cmd+O)",
-                        self.library_modal == Some(LibraryModalKind::RecentDocs),
-                        cx.listener(|this, _, window, cx| {
-                            this.toggle_library_modal(LibraryModalKind::RecentDocs, window, cx);
-                        }),
+                    .child(attach_tooltip(
+                        toolbar_btn(
+                            "welcome-tb-open",
+                            "Open",
+                            self.file_picker_open,
+                            cx.listener(|this, _, window, cx| {
+                                this.toggle_file_picker_popup(window, cx)
+                            }),
+                        ),
+                        "Open PDF file or folder picker",
+                        Some(platform_shortcut("⌘O", "Ctrl+O")),
                     ))
-                    .child(toolbar_btn(
-                        "welcome-tb-demo",
-                        "Demo Paper",
-                        false,
-                        cx.listener(|this, _, _, cx| this.open_demo_session(cx)),
+                    .child(attach_tooltip(
+                        toolbar_btn(
+                            "welcome-tb-recent",
+                            "Recent",
+                            self.library_modal == Some(LibraryModalKind::RecentDocs),
+                            cx.listener(|this, _, window, cx| {
+                                this.toggle_library_modal(LibraryModalKind::RecentDocs, window, cx);
+                            }),
+                        ),
+                        "Quick-open recently viewed PDFs",
+                        Some(platform_shortcut("⇧⌘O", "Ctrl+Shift+O")),
+                    ))
+                    .child(attach_tooltip(
+                        toolbar_btn(
+                            "welcome-tb-demo",
+                            "Demo Paper",
+                            false,
+                            cx.listener(|this, _, _, cx| this.open_demo_session(cx)),
+                        ),
+                        "Load built-in 5-page multi-view demo paper",
+                        Some("D"),
                     )),
             )
+            .child(div().flex_1().min_w(px(24.)))
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
+                    .flex_shrink_0()
                     .items_center()
                     .gap_1p5()
-                    .child(toolbar_btn(
-                        "welcome-tb-cmds",
-                        "/ Shortcuts",
-                        self.command_popup_open,
-                        cx.listener(|this, _, window, cx| this.toggle_command_popup(window, cx)),
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(attach_tooltip(
+                        toolbar_btn(
+                            "welcome-tb-cmds",
+                            "/ Shortcuts",
+                            self.command_popup_open,
+                            cx.listener(|this, _, window, cx| this.toggle_command_popup(window, cx)),
+                        ),
+                        "Open Commands & Keyboard Shortcuts palette",
+                        Some("/ or ?"),
                     ))
-                    .child(toolbar_btn(
-                        "welcome-tb-about",
-                        "About",
-                        self.about_popup_open,
-                        cx.listener(|this, _, window, cx| this.open_about_popup(window, cx)),
+                    .child(attach_tooltip(
+                        toolbar_btn(
+                            "welcome-tb-about",
+                            "About",
+                            self.about_popup_open,
+                            cx.listener(|this, _, window, cx| this.open_about_popup(window, cx)),
+                        ),
+                        "Show Pinleaf version and information",
+                        None,
                     )),
             )
     }
 
     fn render_welcome_screen(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let app_icon = cx.global::<AppRegistry>().app_icon.clone();
-        let recent_docs: Vec<(String, PathBuf, u32)> = {
-            let reg = cx.global::<AppRegistry>();
-            reg.library
-                .documents
-                .iter()
-                .filter(|d| d.path.is_file())
-                .take(5)
-                .map(|d| (d.title.clone(), d.path.clone(), d.last_page))
-                .collect()
-        };
+        let recent_docs = self.welcome_recent_docs(cx);
+        let total_items = WELCOME_ACTION_COUNT + recent_docs.len();
+        let selected_idx = self.welcome_selected_idx.min(total_items - 1);
 
-        let option_row = |id: &'static str,
-                          title: &'static str,
-                          hint: &'static str,
-                          shortcut: &'static str,
-                          primary: bool,
-                          on_click: Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static>| {
+        let mut items: Vec<AnyElement> = Vec::with_capacity(total_items + 3);
+
+        // Child 0: Hero header
+        items.push(
             div()
-                .id(id)
+                .w(px(620.))
+                .max_w_full()
                 .flex_shrink_0()
-                .w_full()
-                .px_3()
-                .py_2()
-                .rounded_md()
-                .cursor_pointer()
+                .mb_2p5()
                 .flex()
                 .items_center()
-                .justify_between()
-                .gap_3()
-                .bg(if primary { rgb(0x1e3a8a) } else { rgb(0x18181b) })
-                .border_1()
-                .border_color(if primary { rgb(0x3b82f6) } else { rgb(0x27272a) })
-                .hover(|s| {
-                    if primary {
-                        s.bg(rgb(0x1d4ed8))
-                    } else {
-                        s.bg(rgb(0x27272a))
-                    }
-                })
-                .on_click(move |ev, window, app| on_click(ev, window, app))
+                .gap_3p5()
+                .pb_1()
+                .child(img(app_icon).size(px(48.)))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap_0p5()
                         .child(
                             div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_xl()
+                                .font_weight(FontWeight::BOLD)
                                 .text_color(rgb(0xffffff))
-                                .child(title),
+                                .child("No PDF Open"),
                         )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(if primary { rgb(0xdbeafe) } else { rgb(0xa1a1aa) })
-                                .child(hint),
+                                .text_color(rgb(0xa1a1aa))
+                                .child(
+                                    "Open a local PDF, pick a recent paper, or drop any .pdf file into this window.",
+                                ),
                         ),
                 )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(if primary { rgb(0x1d4ed8) } else { rgb(0x27272a) })
-                        .border_1()
-                        .border_color(if primary { rgb(0x60a5fa) } else { rgb(0x3f3f46) })
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(0xf4f4f5))
-                        .child(shortcut),
-                )
-        };
+                .into_any_element(),
+        );
 
-        let ws_open = cx.entity();
-        let ws_finder = cx.entity();
-        let ws_recent = cx.entity();
-        let ws_highlights = cx.entity();
-        let ws_demo = cx.entity();
-        let ws_cmds = cx.entity();
+        let action_specs: [(&'static str, &'static str, &'static str, &'static str);
+            WELCOME_ACTION_COUNT] = [
+            (
+                "welcome-opt-open",
+                "Open PDF File...",
+                "Browse folders, filter files as you type, or paste a path",
+                "Cmd+O",
+            ),
+            (
+                "welcome-opt-finder",
+                "Open with macOS Finder...",
+                "Choose a PDF from the native system file dialog",
+                "Opt+Cmd+O",
+            ),
+            (
+                "welcome-opt-recent",
+                "Quick-Open Recent PDFs",
+                "Fuzzy-search and reopen recently viewed papers",
+                "Shift+Cmd+O",
+            ),
+            (
+                "welcome-opt-highlights",
+                "Search Highlights Across Library",
+                "Search quotes and notes across indexed PDFs",
+                "Shift+Cmd+F",
+            ),
+            (
+                "welcome-opt-demo",
+                "Open Built-in Demo Paper",
+                "Try Freeze & Split, Smart Jump, Portals, and Hints",
+                "D",
+            ),
+            (
+                "welcome-opt-commands",
+                "Commands & Shortcuts",
+                "Browse all keyboard shortcuts and commands",
+                "/",
+            ),
+        ];
+
+        // Children 1..=6: Action option rows
+        for (row_idx, (id, title, hint, shortcut)) in action_specs.into_iter().enumerate() {
+            let is_selected = selected_idx == row_idx;
+            items.push(
+                div()
+                    .id(id)
+                    .w(px(620.))
+                    .max_w_full()
+                    .flex_shrink_0()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .bg(if is_selected {
+                        rgb(0x1e3a8a)
+                    } else {
+                        rgb(0x18181b)
+                    })
+                    .border_1()
+                    .border_color(if is_selected {
+                        rgb(0x3b82f6)
+                    } else {
+                        rgb(0x27272a)
+                    })
+                    .hover(|s| {
+                        if is_selected {
+                            s.bg(rgb(0x1d4ed8))
+                        } else {
+                            s.bg(rgb(0x27272a))
+                        }
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.activate_welcome_item(row_idx, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xffffff))
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(if is_selected {
+                                        rgb(0xdbeafe)
+                                    } else {
+                                        rgb(0xa1a1aa)
+                                    })
+                                    .child(hint),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px_2()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(if is_selected {
+                                rgb(0x1d4ed8)
+                            } else {
+                                rgb(0x27272a)
+                            })
+                            .border_1()
+                            .border_color(if is_selected {
+                                rgb(0x60a5fa)
+                            } else {
+                                rgb(0x3f3f46)
+                            })
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(0xf4f4f5))
+                            .child(shortcut),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        // Children 7..: Optional Recent Documents heading + rows
+        if !recent_docs.is_empty() {
+            items.push(
+                div()
+                    .w(px(620.))
+                    .max_w_full()
+                    .flex_shrink_0()
+                    .mt_2p5()
+                    .pt_1()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(0x93c5fd))
+                    .child("Recent Documents")
+                    .into_any_element(),
+            );
+
+            for (idx, (title, path, last_page)) in recent_docs.into_iter().enumerate() {
+                let item_idx = WELCOME_ACTION_COUNT + idx;
+                let is_selected = selected_idx == item_idx;
+                let path_label = path.display().to_string();
+                items.push(
+                    div()
+                        .id(("welcome-recent-doc", idx))
+                        .w(px(620.))
+                        .max_w_full()
+                        .flex_shrink_0()
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(if is_selected {
+                            rgb(0x1e3a8a)
+                        } else {
+                            rgb(0x18181b)
+                        })
+                        .border_1()
+                        .border_color(if is_selected {
+                            rgb(0x3b82f6)
+                        } else {
+                            rgb(0x27272a)
+                        })
+                        .hover(|s| {
+                            if is_selected {
+                                s.bg(rgb(0x1d4ed8))
+                            } else {
+                                s.bg(rgb(0x27272a))
+                            }
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.welcome_selected_idx = item_idx;
+                            this.open_or_switch_path_at_page(
+                                path.clone(),
+                                PageIndex(last_page),
+                                cx,
+                            );
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(0xf4f4f5))
+                                        .truncate()
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(if is_selected {
+                                            rgb(0xdbeafe)
+                                        } else {
+                                            rgb(0x71717a)
+                                        })
+                                        .truncate()
+                                        .child(path_label),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(if is_selected {
+                                    rgb(0x1d4ed8)
+                                } else {
+                                    rgb(0x27272a)
+                                })
+                                .border_1()
+                                .border_color(if is_selected {
+                                    rgb(0x60a5fa)
+                                } else {
+                                    rgb(0x3f3f46)
+                                })
+                                .text_xs()
+                                .text_color(if is_selected {
+                                    rgb(0xf4f4f5)
+                                } else {
+                                    rgb(0xd4d4d8)
+                                })
+                                .child(format!("p.{}", last_page + 1)),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+
+        // Footer tip
+        items.push(
+            div()
+                .w(px(620.))
+                .max_w_full()
+                .flex_shrink_0()
+                .mt_2p5()
+                .pt_1()
+                .text_xs()
+                .text_color(rgb(0x71717a))
+                .child("Tip: Up/Down Navigate · Enter Open · Drag & drop .pdf files anywhere · Cmd+Q to quit")
+                .into_any_element(),
+        );
 
         div()
             .id("welcome-screen")
             .track_focus(&self.welcome_focus_handle)
             .on_key_down(cx.listener(Self::handle_welcome_key_down))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.welcome_focus_handle, cx);
+                }),
+            )
             .flex_1()
             .min_h_0()
             .w_full()
             .overflow_y_scroll()
+            .track_scroll(&self.welcome_scroll_handle)
             .bg(rgb(0x111114))
             .text_color(rgb(0xf4f4f5))
             .flex()
             .flex_col()
             .items_center()
+            .gap_1p5()
             .py_8()
             .px_4()
-            .child(
-                div()
-                    .w(px(620.))
-                    .max_w_full()
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3p5()
-                            .pb_1()
-                            .child(img(app_icon).size(px(48.)))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .text_xl()
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(rgb(0xffffff))
-                                            .child("No PDF Open"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(0xa1a1aa))
-                                            .child("Open a local PDF, pick a recent paper, or drop any .pdf file into this window."),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .child(option_row(
-                                "welcome-opt-open",
-                                "Open PDF File...",
-                                "Browse folders, filter files as you type, or paste a path",
-                                "Cmd+O",
-                                true,
-                                Box::new(move |_, window, app| {
-                                    ws_open.update(app, |this, cx| {
-                                        this.open_file_picker_popup(window, cx);
-                                    });
-                                }),
-                            ))
-                            .child(option_row(
-                                "welcome-opt-finder",
-                                "Open with macOS Finder...",
-                                "Choose a PDF from the native system file dialog",
-                                "Opt+Cmd+O",
-                                false,
-                                Box::new(move |_, _, app| {
-                                    ws_finder.update(app, |this, cx| {
-                                        this.prompt_open_file_native(cx);
-                                    });
-                                }),
-                            ))
-                            .child(option_row(
-                                "welcome-opt-recent",
-                                "Quick-Open Recent PDFs",
-                                "Fuzzy-search and reopen recently viewed papers",
-                                "Shift+Cmd+O",
-                                false,
-                                Box::new(move |_, window, app| {
-                                    ws_recent.update(app, |this, cx| {
-                                        this.open_library_modal(
-                                            LibraryModalKind::RecentDocs,
-                                            window,
-                                            cx,
-                                        );
-                                    });
-                                }),
-                            ))
-                            .child(option_row(
-                                "welcome-opt-highlights",
-                                "Search Highlights Across Library",
-                                "Search quotes and notes across indexed PDFs",
-                                "Shift+Cmd+F",
-                                false,
-                                Box::new(move |_, window, app| {
-                                    ws_highlights.update(app, |this, cx| {
-                                        this.open_library_modal(
-                                            LibraryModalKind::GlobalHighlights,
-                                            window,
-                                            cx,
-                                        );
-                                    });
-                                }),
-                            ))
-                            .child(option_row(
-                                "welcome-opt-demo",
-                                "Open Built-in Demo Paper",
-                                "Try Freeze & Split, Smart Jump, Portals, and Hints",
-                                "D",
-                                false,
-                                Box::new(move |_, _, app| {
-                                    ws_demo.update(app, |this, cx| {
-                                        this.open_demo_session(cx);
-                                    });
-                                }),
-                            ))
-                            .child(option_row(
-                                "welcome-opt-commands",
-                                "Commands & Shortcuts",
-                                "Browse all keyboard shortcuts and commands",
-                                "/",
-                                false,
-                                Box::new(move |_, window, app| {
-                                    ws_cmds.update(app, |this, cx| {
-                                        this.open_command_popup(window, cx);
-                                    });
-                                }),
-                            )),
-                    )
-                    .when(!recent_docs.is_empty(), |col| {
-                        col.child(
-                            div()
-                                .pt_1()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(0x93c5fd))
-                                        .child("Recent Documents"),
-                                )
-                                .children(recent_docs.into_iter().enumerate().map(
-                                    |(idx, (title, path, last_page))| {
-                                        let path_label = path.display().to_string();
-                                        div()
-                                            .id(("welcome-recent-doc", idx))
-                                            .flex_shrink_0()
-                                            .w_full()
-                                            .px_2p5()
-                                            .py_1p5()
-                                            .rounded_sm()
-                                            .cursor_pointer()
-                                            .bg(rgb(0x18181b))
-                                            .border_1()
-                                            .border_color(rgb(0x27272a))
-                                            .hover(|s| s.bg(rgb(0x27272a)))
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_2()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.open_or_switch_path_at_page(
-                                                    path.clone(),
-                                                    PageIndex(last_page),
-                                                    cx,
-                                                );
-                                            }))
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(rgb(0xf4f4f5))
-                                                            .truncate()
-                                                            .child(title),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(rgb(0x71717a))
-                                                            .truncate()
-                                                            .child(path_label),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .px_1p5()
-                                                    .py_0p5()
-                                                    .rounded_sm()
-                                                    .bg(rgb(0x27272a))
-                                                    .text_xs()
-                                                    .text_color(rgb(0xd4d4d8))
-                                                    .child(format!("p.{}", last_page + 1)),
-                                            )
-                                    },
-                                )),
-                        )
-                    })
-                    .child(
-                        div()
-                            .pt_1()
-                            .text_xs()
-                            .text_color(rgb(0x71717a))
-                            .child("Tip: Drag & drop one or more .pdf files anywhere in this window  ·  Cmd+Q to quit"),
-                    ),
-            )
+            .children(items)
     }
 }
 
@@ -5757,6 +6534,7 @@ impl Render for WindowWorkspace {
             }
         });
 
+        let is_fullscreen = window.is_fullscreen();
         let (doc_title, doc_dirty) = {
             let s = self.session.read(cx);
             (s.title.clone(), s.annotations.is_dirty())
@@ -5764,9 +6542,9 @@ impl Render for WindowWorkspace {
         let desired_title = if self.welcome_mode {
             "Pinleaf".to_string()
         } else if doc_dirty {
-            format!("Pinleaf — {doc_title} *")
+            format!("{doc_title} *")
         } else {
-            format!("Pinleaf — {doc_title}")
+            doc_title
         };
         if self.last_window_title != desired_title {
             self.last_window_title = desired_title.clone();
@@ -5774,9 +6552,14 @@ impl Render for WindowWorkspace {
         }
 
         let top_bar: Option<AnyElement> = if self.welcome_mode {
-            Some(self.render_welcome_toolbar(cx).into_any_element())
+            Some(self.render_welcome_toolbar(is_fullscreen, cx).into_any_element())
         } else if !self.presentation_mode {
-            Some(self.render_toolbar(cx).into_any_element())
+            Some(self.render_toolbar(is_fullscreen, cx).into_any_element())
+        } else if cfg!(target_os = "macos") && !is_fullscreen {
+            Some(
+                self.render_presentation_drag_strip(is_fullscreen, cx)
+                    .into_any_element(),
+            )
         } else {
             None
         };
@@ -6004,12 +6787,40 @@ impl Render for WindowWorkspace {
                 root.child(self.render_command_popup(cx))
             })
             .when(self.brand_menu_open && !self.presentation_mode, |root| {
-                root.child(self.render_brand_menu(cx))
+                root.child(self.render_brand_menu(is_fullscreen, cx))
             })
             .when(self.about_popup_open, |root| {
                 root.child(self.render_about_popup(cx))
             })
             .into_any_element()
+    }
+}
+
+pub(crate) const fn titlebar_left_inset(is_fullscreen: bool) -> f32 {
+    if cfg!(target_os = "macos") && !is_fullscreen {
+        76.0
+    } else {
+        10.0
+    }
+}
+
+pub(crate) fn pinleaf_window_options(
+    bounds: Bounds<Pixels>,
+    title: impl Into<gpui::SharedString>,
+) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            appears_transparent: cfg!(target_os = "macos"),
+            traffic_light_position: if cfg!(target_os = "macos") {
+                Some(gpui::point(px(12.), px(10.)))
+            } else {
+                None
+            },
+        }),
+        app_owns_titlebar_drag: cfg!(target_os = "macos"),
+        ..WindowOptions::default()
     }
 }
 
@@ -6020,18 +6831,10 @@ pub fn open_workspace_window(
     cx: &mut App,
 ) {
     let bounds = Bounds::centered(None, size(px(960.), px(820.)), cx);
-    let title = format!("Pinleaf — {}", session.read(cx).title);
-    let _ = cx.open_window(
-        WindowOptions::default()
-            .window_bounds(WindowBounds::Windowed(bounds))
-            .titlebar(Some(TitlebarOptions {
-                title: Some(title.into()),
-                ..Default::default()
-            })),
-        move |window, cx| {
-            cx.new(|cx| WindowWorkspace::new_with_anchor(session, parent_viewport, anchor, window, cx))
-        },
-    );
+    let title = session.read(cx).title.clone();
+    let _ = cx.open_window(pinleaf_window_options(bounds, title), move |window, cx| {
+        cx.new(|cx| WindowWorkspace::new_with_anchor(session, parent_viewport, anchor, window, cx))
+    });
     cx.activate(true);
 }
 
@@ -6040,7 +6843,7 @@ fn toolbar_btn(
     label: impl Into<gpui::SharedString>,
     highlighted: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .px_2()
@@ -6097,4 +6900,43 @@ fn apply_text_edit_keystroke(buf: &mut String, event: &KeyDownEvent, cx: &mut Ap
         }
     }
     false
+}
+
+const WELCOME_ACTION_COUNT: usize = 6;
+
+const fn welcome_scroll_child_index(selected_idx: usize) -> usize {
+    if selected_idx == 0 {
+        0
+    } else if selected_idx < WELCOME_ACTION_COUNT {
+        selected_idx + 1
+    } else {
+        selected_idx + 2
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn welcome_scroll_child_index_accounts_for_hero_and_recent_section_headers() {
+        // Row 0 scrolls to child 0 (hero header) so both hero header and option 0 stay visible.
+        assert_eq!(welcome_scroll_child_index(0), 0);
+        // Action rows 1..=5 sit at direct child indices 2..=6.
+        assert_eq!(welcome_scroll_child_index(1), 2);
+        assert_eq!(welcome_scroll_child_index(5), 6);
+        // Recent document rows (6..) sit after child 7 ("Recent Documents" heading) -> 8, 9, ...
+        assert_eq!(welcome_scroll_child_index(6), 8);
+        assert_eq!(welcome_scroll_child_index(9), 11);
+    }
+
+    #[test]
+    fn titlebar_left_inset_reserves_traffic_light_space_only_when_windowed_on_macos() {
+        assert_eq!(titlebar_left_inset(true), 10.0);
+        if cfg!(target_os = "macos") {
+            assert_eq!(titlebar_left_inset(false), 76.0);
+        } else {
+            assert_eq!(titlebar_left_inset(false), 10.0);
+        }
+    }
 }
