@@ -7,7 +7,7 @@ use image::{Frame, RgbaImage};
 use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg::{Options, Tree};
 
-pub const APP_ICON_SVG: &str = include_str!("../../../assets/icon.svg");
+pub const APP_ICON_SVG: &str = include_str!("../assets/icon.svg");
 
 pub fn render_icon_pixmap(size_px: u32) -> Result<Pixmap> {
     if size_px == 0 {
